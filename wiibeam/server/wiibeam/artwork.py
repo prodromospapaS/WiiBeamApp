@@ -1,0 +1,56 @@
+"""Home menu icon and boot screens, as the uncompressed TGA files the Wii U expects."""
+from __future__ import annotations
+
+import io
+import logging
+import textwrap
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+from .discs import Disc
+
+log = logging.getLogger(__name__)
+SOURCE = "https://raw.githubusercontent.com/UWUVCI-Prime/UWUVCI-Images/master/wii/{id}/{name}.png"
+MAX_IMAGE = 8 * 1024 * 1024
+TARGETS = {"iconTex": ((128, 128), "RGBA"), "bootTvTex": ((1280, 720), "RGB"), "bootDrcTex": ((854, 480), "RGB")}
+
+
+def _download(game_id: str, name: str) -> Image.Image | None:
+    for gid in dict.fromkeys([game_id, *(game_id[:3] + r + game_id[4:] for r in "EPJ")]):
+        try:
+            with urllib.request.urlopen(SOURCE.format(id=gid, name=name), timeout=8) as r:
+                image = Image.open(io.BytesIO(r.read(MAX_IMAGE)))
+                image.load()
+                return image
+        except urllib.error.HTTPError:
+            continue
+        except (OSError, ValueError) as e:
+            log.info("No artwork for %s: %s", gid, e)
+            return None
+    return None
+
+
+def _draw(title: str, size: tuple[int, int]) -> Image.Image:
+    """A plain title card, used when there is no artwork."""
+    w, h = size
+    image = Image.new("RGB", size, (18, 52, 86))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((0, h - h // 12, w, h), fill=(0, 158, 206))
+    font_size = h // 7 if w == h else h // 10
+    font = ImageFont.load_default(font_size)
+    lines = "\n".join(textwrap.wrap(title, max(8, int(w * 0.85 / (font_size * 0.55))))[:5])
+    draw.multiline_text((w / 2, h * 0.46), lines, font=font, fill="white", anchor="mm", align="center")
+    return image
+
+
+def write(meta: Path, disc: Disc, download: bool) -> None:
+    tv = None
+    for name, (size, mode) in TARGETS.items():
+        image = _download(disc.game_id, name) if download else None
+        if name == "bootTvTex":
+            tv = image
+        image = image or (tv if name == "bootDrcTex" else None) or _draw(disc.title, size)
+        image.convert(mode).resize(size, Image.Resampling.LANCZOS).save(meta / f"{name}.tga", "TGA")

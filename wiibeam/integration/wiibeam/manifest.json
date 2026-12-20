@@ -1,0 +1,11 @@
+{
+  "domain": "wiibeam",
+  "name": "WiiBeam",
+  "codeowners": [],
+  "config_flow": true,
+  "dependencies": ["http"],
+  "documentation": "https://github.com/prodromospapaS/WiiBeamApp",
+  "iot_class": "local_polling",
+  "single_config_entry": true,
+  "version": "0.1.0"
+}

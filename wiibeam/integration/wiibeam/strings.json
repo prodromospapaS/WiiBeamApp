@@ -1,0 +1,17 @@
+{
+  "config": {
+    "step": {
+      "confirm": {
+        "title": "Connect WiiBeam",
+        "description": "Let paired Wii U consoles reach the WiiBeam app through this Home Assistant address?"
+      },
+      "user": {
+        "title": "Connect WiiBeam",
+        "description": "Enter where the WiiBeam app runs.",
+        "data": { "host": "Host", "port": "Port" }
+      }
+    },
+    "error": { "cannot_connect": "The WiiBeam app did not answer. Check that it is running." },
+    "abort": { "already_configured": "WiiBeam is already connected." }
+  }
+}

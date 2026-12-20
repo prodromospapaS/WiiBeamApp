@@ -1,0 +1,258 @@
+"""HTTP servers: the admin page (Home Assistant ingress only) and the API the Wii U app uses."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import shutil
+from pathlib import Path
+
+from aiohttp import web
+
+from . import __version__, discs
+from .firmware import DEFAULT_MODE, MODES
+from .jobs import JobQueue
+from .store import Store, StoreError
+
+log = logging.getLogger(__name__)
+INGRESS_PROXY = "172.30.32.2"
+MAX_BASE_FILE = 512 * 1024 * 1024
+STORE, JOBS = web.AppKey("store", Store), web.AppKey("jobs", JobQueue)
+HERE = Path(__file__).parent
+
+
+@web.middleware
+async def errors(request: web.Request, handler):
+    try:
+        return await handler(request)
+    except StoreError as e:
+        return web.json_response({"error": str(e)}, status=400)
+    except (json.JSONDecodeError, UnicodeDecodeError, KeyError, TypeError, AttributeError, ValueError):
+        return web.json_response({"error": "The request was not understood."}, status=400)
+
+
+# -- Console API ---------------------------------------------------------------
+# Lists are tab-separated lines, which keeps the Wii U app free of a JSON parser.
+
+@web.middleware
+async def console_auth(request: web.Request, handler):
+    if request.path in ("/v1/hello", "/v1/pair"):
+        return await handler(request)
+    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
+    if scheme != "Bearer" or not token or not request.app[STORE].authenticate(token):
+        return web.json_response({"error": "This console is not paired."}, status=401)
+    return await handler(request)
+
+
+def tsv(*rows) -> web.Response:
+    return web.Response(text="".join("\t".join(re.sub(r"[\t\r\n]+", " ", str(c)) for c in r) + "\n" for r in rows))
+
+
+async def hello(_):
+    return tsv(("wiibeam", __version__))
+
+
+async def pair(request):
+    body = await request.json()
+    return tsv(("token", request.app[STORE].pair(str(body["code"]), str(body.get("name", "")))))
+
+
+async def status(request):
+    store = request.app[STORE]
+    return tsv(("base", int(store.base_ready())), ("keys", int(store.keys() is not None)))
+
+
+async def put_keys(request):
+    request.app[STORE].set_keys(await request.json())
+    return tsv(("ok",))
+
+
+async def base_begin(request):
+    request.app[STORE].base_begin()
+    return tsv(("ok",))
+
+
+async def base_file(request):
+    target = request.app[STORE].base_target(request.match_info["name"])
+    size = 0
+    with target.open("wb") as f:
+        async for chunk in request.content.iter_chunked(256 * 1024):
+            size += len(chunk)
+            if size > MAX_BASE_FILE:
+                raise StoreError("This base title file is too large.")
+            f.write(chunk)
+    if request.content_length is not None and size != request.content_length:
+        raise StoreError("The upload was interrupted.")
+    return tsv(("ok", size))
+
+
+async def base_finish(request):
+    request.app[STORE].base_finish()
+    return tsv(("ok",))
+
+
+async def games(request):
+    found, _ = await asyncio.to_thread(discs.scan, request.app[STORE].games)
+    return tsv(*((d.key, d.game_id, d.size, d.title) for d in found))
+
+
+async def modes(_):
+    return tsv(*((k, int(k == DEFAULT_MODE), v) for k, v in MODES.items()))
+
+
+def job_row(j):
+    return j.id, j.status, int(j.progress * 100), j.game_id, j.title, j.detail
+
+
+async def job_add(request):
+    body = await request.json()
+    job = await asyncio.to_thread(request.app[JOBS].add, str(body["game"]), str(body["mode"]))
+    return tsv(job_row(job))
+
+
+async def job_list(request):
+    return tsv(*map(job_row, request.app[JOBS].list()))
+
+
+async def job_get(request):
+    return tsv(job_row(request.app[JOBS].get(request.match_info["id"])))
+
+
+async def job_delete(request):
+    await asyncio.to_thread(request.app[JOBS].remove, request.match_info["id"])
+    return tsv(("ok",))
+
+
+async def job_files(request):
+    job = request.app[JOBS].get(request.match_info["id"])
+    if job.status != "ready":
+        raise StoreError("This game is not ready yet.")
+    return tsv(*((f["name"], f["size"], f["sha256"]) for f in job.manifest))
+
+
+async def job_file(request):
+    job, name = request.app[JOBS].get(request.match_info["id"]), request.match_info["name"]
+    if job.status != "ready" or name not in {f["name"] for f in job.manifest}:
+        raise web.HTTPNotFound
+    return web.FileResponse(request.app[STORE].packages / job.id / name)     # supports Range, so resumes work
+
+
+def console_app(store: Store, jobs: JobQueue) -> web.Application:
+    app = web.Application(middlewares=[errors, console_auth], client_max_size=64 * 1024)
+    app[STORE], app[JOBS] = store, jobs
+    app.add_routes([
+        web.get("/v1/hello", hello), web.post("/v1/pair", pair), web.get("/v1/status", status),
+        web.post("/v1/keys", put_keys), web.post("/v1/base", base_begin),
+        web.put("/v1/base/{name:.+}", base_file), web.post("/v1/base-finish", base_finish),
+        web.get("/v1/games", games), web.get("/v1/modes", modes),
+        web.get("/v1/jobs", job_list), web.post("/v1/jobs", job_add), web.get("/v1/jobs/{id}", job_get),
+        web.delete("/v1/jobs/{id}", job_delete), web.get("/v1/jobs/{id}/files", job_files),
+        web.get("/v1/jobs/{id}/files/{name}", job_file)])
+    return app
+
+
+# -- Admin page ----------------------------------------------------------------
+
+@web.middleware
+async def ingress_only(request: web.Request, handler):
+    if request.app["allow"] and request.remote not in (request.app["allow"], "127.0.0.1"):
+        raise web.HTTPForbidden(text="Open WiiBeam from the Home Assistant sidebar.")
+    # A custom header cannot be sent cross-site without CORS approval, which this server never gives.
+    if request.method != "GET" and request.headers.get("X-WiiBeam") != "1":
+        raise web.HTTPForbidden
+    return await handler(request)
+
+
+async def index(_):
+    return web.FileResponse(HERE / "web/index.html", headers={"Cache-Control": "no-cache"})
+
+
+async def overview(request):
+    store, jobs = request.app[STORE], request.app[JOBS]
+    found, problems = await asyncio.to_thread(discs.scan, store.games)
+    return web.json_response({
+        "version": __version__, "base": store.base_ready(), "keys": store.keys() is not None,
+        "integration": request.app["integration"].installed(), "remote_ready": request.app["integration"].current(),
+        "consoles": store.consoles(), "games": [d.to_dict() for d in found], "problems": problems,
+        "modes": MODES, "jobs": [j.public() for j in jobs.list()], "free": shutil.disk_usage(store.packages).free})
+
+
+async def new_code(request):
+    return web.json_response(request.app[STORE].new_code())
+
+
+async def console_delete(request):
+    request.app[STORE].remove_console(request.match_info["id"])
+    return web.json_response({})
+
+
+async def install_integration(request):
+    await asyncio.to_thread(request.app["integration"].install)
+    return web.json_response({})
+
+
+async def base_import(request):
+    await asyncio.to_thread(request.app[STORE].base_import)
+    return web.json_response({})
+
+
+def _game_path(store: Store, name: str) -> Path:
+    if not name or Path(name).name != name or "\\" in name or name.startswith("."):
+        raise StoreError("Invalid file name.")
+    if Path(name).suffix.lower() not in discs.EXTENSIONS:
+        raise StoreError("Only .iso, .wbfs, .rvz and .wia files can be added.")
+    return store.games / name
+
+
+async def upload(request):
+    """Append one chunk. Small chunks get through proxies that limit request size, and can be retried."""
+    target = _game_path(request.app[STORE], request.match_info["name"])
+    offset, total = int(request.query["offset"]), int(request.query["total"])
+    part = target.with_name(f".{target.name}.part")
+    if target.exists():
+        raise StoreError("A game with this file name is already in the library.")
+    data = await request.read()
+    if offset == 0:
+        if shutil.disk_usage(target.parent).free < total + 1024 ** 3:
+            raise StoreError("There is not enough free space for this game.")
+        part.write_bytes(b"")
+    if not part.exists() or part.stat().st_size < offset or offset + len(data) > total:
+        raise StoreError("The upload got out of step. Start it again.")
+    with part.open("r+b") as f:
+        f.seek(offset)
+        f.write(data)
+        f.truncate()
+    if offset + len(data) == total:
+        try:
+            discs.read_header(part)
+        except discs.DiscError:
+            part.unlink()
+            raise StoreError("This file is not a Wii disc image.") from None
+        os.replace(part, target)
+    return web.json_response({"received": offset + len(data)})
+
+
+async def admin_job_add(request):
+    body = await request.json()
+    job = await asyncio.to_thread(request.app[JOBS].add, str(body["game"]), str(body["mode"]))
+    return web.json_response(job.public())
+
+
+async def admin_job_delete(request):
+    await asyncio.to_thread(request.app[JOBS].remove, request.match_info["id"])
+    return web.json_response({})
+
+
+def admin_app(store: Store, jobs: JobQueue, integration, allow: str | None = INGRESS_PROXY) -> web.Application:
+    app = web.Application(middlewares=[errors, ingress_only], client_max_size=16 * 1024 ** 2)
+    app[STORE], app[JOBS] = store, jobs
+    app["allow"], app["integration"] = allow, integration
+    app.add_routes([
+        web.get("/", index), web.get("/api/overview", overview), web.post("/api/code", new_code),
+        web.delete("/api/consoles/{id}", console_delete), web.post("/api/integration", install_integration),
+        web.post("/api/base-import", base_import),
+        web.put("/api/upload/{name}", upload), web.post("/api/jobs", admin_job_add),
+        web.delete("/api/jobs/{id}", admin_job_delete)])
+    return app

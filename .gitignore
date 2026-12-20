@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+wiiu/build/
+*.elf
+*.rpx
+*.wuhb
+dist/
+# Never commit console keys, dumps or base title files
+*.iso
+*.wbfs
+*.rvz
+*.wia
+*.nfs
+*.app
+otp.bin
+keys.json
