@@ -3,7 +3,6 @@ version: "0.1.0"
 slug: wiibeam
 description: Turn your own Wii disc dumps into Wii U channels and send them to your console
 arch: [amd64, aarch64]
-init: false
 startup: application
 ingress: true
 ingress_port: 8099

@@ -1,5 +1,3 @@
-ARG BUILD_FROM=debian:trixie-slim
-
 FROM debian:trixie-slim AS packer
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git default-jdk-headless
 # NUSPacker (GPL-3.0) is built from a pinned commit and run as a separate program.
@@ -7,7 +5,8 @@ RUN git clone https://github.com/Maschell/nuspacker /src && cd /src && git check
  && mkdir /out && javac -nowarn -encoding UTF-8 -d /out $(find src/main/java -name '*.java') \
  && jar --create --file /nuspacker.jar --main-class com.tim.nuspacker.Starter -C /out .
 
-FROM ${BUILD_FROM}
+# Debian instead of Home Assistant's Alpine base, because it packages wit for both processors.
+FROM debian:trixie-slim
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl default-jre-headless python3 python3-aiohttp python3-cryptography python3-pil wit \

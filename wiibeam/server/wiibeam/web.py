@@ -13,6 +13,7 @@ from aiohttp import web
 
 from . import __version__, discs
 from .firmware import DEFAULT_MODE, MODES
+from .integration import Integration
 from .jobs import JobQueue
 from .store import Store, StoreError
 
@@ -20,6 +21,7 @@ log = logging.getLogger(__name__)
 INGRESS_PROXY = "172.30.32.2"
 MAX_BASE_FILE = 512 * 1024 * 1024
 STORE, JOBS = web.AppKey("store", Store), web.AppKey("jobs", JobQueue)
+INTEGRATION, ALLOW = web.AppKey("integration", Integration), web.AppKey("allow", object)
 HERE = Path(__file__).parent
 
 
@@ -157,7 +159,7 @@ def console_app(store: Store, jobs: JobQueue) -> web.Application:
 
 @web.middleware
 async def ingress_only(request: web.Request, handler):
-    if request.app["allow"] and request.remote not in (request.app["allow"], "127.0.0.1"):
+    if request.app[ALLOW] and request.remote != request.app[ALLOW]:
         raise web.HTTPForbidden(text="Open WiiBeam from the Home Assistant sidebar.")
     # A custom header cannot be sent cross-site without CORS approval, which this server never gives.
     if request.method != "GET" and request.headers.get("X-WiiBeam") != "1":
@@ -174,7 +176,7 @@ async def overview(request):
     found, problems = await asyncio.to_thread(discs.scan, store.games)
     return web.json_response({
         "version": __version__, "base": store.base_ready(), "keys": store.keys() is not None,
-        "integration": request.app["integration"].installed(), "remote_ready": request.app["integration"].current(),
+        "integration": request.app[INTEGRATION].installed(), "remote_ready": request.app[INTEGRATION].current(),
         "consoles": store.consoles(), "games": [d.to_dict() for d in found], "problems": problems,
         "modes": MODES, "jobs": [j.public() for j in jobs.list()], "free": shutil.disk_usage(store.packages).free})
 
@@ -189,7 +191,7 @@ async def console_delete(request):
 
 
 async def install_integration(request):
-    await asyncio.to_thread(request.app["integration"].install)
+    await asyncio.to_thread(request.app[INTEGRATION].install)
     return web.json_response({})
 
 
@@ -248,7 +250,7 @@ async def admin_job_delete(request):
 def admin_app(store: Store, jobs: JobQueue, integration, allow: str | None = INGRESS_PROXY) -> web.Application:
     app = web.Application(middlewares=[errors, ingress_only], client_max_size=16 * 1024 ** 2)
     app[STORE], app[JOBS] = store, jobs
-    app["allow"], app["integration"] = allow, integration
+    app[ALLOW], app[INTEGRATION] = allow, integration
     app.add_routes([
         web.get("/", index), web.get("/api/overview", overview), web.post("/api/code", new_code),
         web.delete("/api/consoles/{id}", console_delete), web.post("/api/integration", install_integration),

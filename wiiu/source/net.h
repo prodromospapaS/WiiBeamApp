@@ -1,0 +1,41 @@
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+struct Error : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+struct Stopped {}; // the user cancelled, or the app is closing
+struct Unpaired : Error {
+    using Error::Error;
+};
+
+using Rows = std::vector<std::vector<std::string>>;
+using Tick = std::function<bool(uint64_t done, uint64_t total)>; // return false to stop
+
+class Server {
+public:
+    std::string url; // up to and including "/v1"
+    std::string token;
+
+    static void init();
+    static void cleanup();
+
+    void find(const std::string &address); // sets url, throws if nothing answers
+    Rows get(const std::string &path);
+    Rows post(const std::string &path, const std::string &json = "{}");
+    void remove(const std::string &path);
+    void upload(const std::string &path, const std::string &file, uint64_t size, const Tick &tick);
+    // Resumes a partial file and checks size and SHA-256 at the end.
+    void download(const std::string &path, const std::string &file, uint64_t size, const std::string &sha256,
+                  const Tick &tick);
+
+private:
+    Rows request(const char *method, const std::string &path, const std::string *body);
+};
+
+std::string jsonText(const std::string &s);
+std::string encodePath(const std::string &s);

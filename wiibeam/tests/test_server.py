@@ -1,0 +1,260 @@
+"""Run with ./test.sh. Uses only synthetic data."""
+import asyncio
+import hashlib
+import struct
+import threading
+import time
+
+import make_disc
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from wiibeam import convert, discs, firmware, nfs, store as store_module, web
+from wiibeam.integration import Integration
+from wiibeam.jobs import JobQueue
+from wiibeam.store import Store, StoreError
+
+
+def cbc(key, iv, data, encrypt):
+    c = Cipher(algorithms.AES(key), modes.CBC(iv))
+    c = c.encryptor() if encrypt else c.decryptor()
+    return c.update(data) + c.finalize()
+
+
+def header(game_id=b"RTSE01", name=b"Test Game"):
+    h = bytearray(0x80)
+    h[:6] = game_id
+    struct.pack_into(">I", h, 0x18, 0x5D1C9EA3)
+    h[0x20:0x20 + len(name)] = name
+    return bytes(h)
+
+
+@pytest.fixture
+def store(tmp_path):
+    (tmp_path / "data").mkdir()
+    return Store(tmp_path / "data", tmp_path / "share")
+
+
+def test_nfs_round_trip(tmp_path):
+    common, title_key, htk = b"C" * 16, b"T" * 16, b"H" * 16
+    start, sectors = 0x50000, 4
+    plain = []
+    for n in range(sectors):
+        body = bytes([n + 1]) * 0x7C00
+        plain.append(hashlib.sha1(body[:0x400]).digest().ljust(0x400, b"\0") + body)
+    part = bytearray(0x20000)
+    part[0x1DC:0x1E4] = b"TITLEID!"
+    part[0x1BF:0x1CF] = cbc(common, b"TITLEID!" + bytes(8), title_key, True)
+    struct.pack_into(">II", part, 0x2B8, 0x20000 // 4, sectors * 0x8000 // 4)
+    iso = bytearray(start) + part
+    iso[:0x80] = header()
+    struct.pack_into(">II", iso, 0x40000, 1, 0x40020 // 4)
+    struct.pack_into(">II", iso, 0x40020, start // 4, 0)
+    for p in plain:
+        h = cbc(title_key, bytes(16), p[:0x400], True)
+        iso += h + cbc(title_key, h[0x3D0:0x3E0], p[0x400:], True)
+    (tmp_path / "g.iso").write_bytes(iso)
+    nfs.convert(tmp_path / "g.iso", tmp_path, htk, common)
+
+    out = (tmp_path / "hif_000000.nfs").read_bytes()
+    assert out[:4] == b"EGGS" and out[0x1FC:0x200] == b"SGGE"
+    assert struct.unpack_from(">7I", out, 0x10) == (3, 0, 1, 8, 2, start // 0x8000, 4 + sectors)
+    body = out[0x200:]
+    assert len(body) == (3 + 4 + sectors) * 0x8000
+    for n, p in enumerate(plain):
+        at = (7 + n) * 0x8000
+        assert cbc(htk, (0x1F04 + n).to_bytes(16, "big"), body[at:at + 0x8000], False) == p
+
+    with pytest.raises(nfs.NfsError, match="decrypted"):
+        nfs.convert(tmp_path / "g.iso", tmp_path, htk, b"X" * 16)
+    (tmp_path / "g.iso").write_bytes(iso[:-100])
+    with pytest.raises(nfs.NfsError, match="too early"):
+        nfs.convert(tmp_path / "g.iso", tmp_path, htk, common)
+
+
+def test_firmware(tmp_path):
+    make_disc.base_title(tmp_path)
+    fw = (tmp_path / "code/fw.img").read_bytes()
+    outputs = {m: firmware.patch(fw, m) for m in firmware.MODES}
+    assert len(set(outputs.values())) == len(firmware.MODES)
+    with pytest.raises(firmware.FirmwareError):
+        firmware.patch(bytes(100), "gamepad_cc")
+
+
+def test_metadata(tmp_path):
+    make_disc.base_title(tmp_path)
+    disc = discs.Disc(tmp_path, "k", "RTSE01", 'Tom & "Jerry" <1>', "", 0)
+    tid = convert.write_metadata(tmp_path, disc)
+    import xml.etree.ElementTree as ET
+    meta = ET.parse(tmp_path / "meta/meta.xml").getroot()
+    assert meta.findtext("longname_en") == disc.title
+    assert meta.findtext("title_id") == tid == ET.parse(tmp_path / "code/app.xml").getroot().findtext("title_id")
+    assert tid.startswith("00050002") and len(tid) == 16
+
+
+def test_scan_reports_bad_files(store):
+    (store.games / "good.iso").write_bytes(header())
+    (store.games / "bad.iso").write_bytes(b"nope")
+    (store.games / "note.txt").write_text("x")
+    found, problems = discs.scan(store.games)
+    assert [d.game_id for d in found] == ["RTSE01"] and len(problems) == 1
+
+
+def test_pairing(store):
+    with pytest.raises(StoreError):
+        store.pair("ANYTHING", "x")
+    code = store.new_code()["code"]
+    token = store.pair(code.lower(), "Living room")
+    assert store.authenticate(token) and not store.authenticate("wrong")
+    with pytest.raises(StoreError):     # a code works once
+        store.pair(code, "x")
+    assert token not in (store.data / "consoles.json").read_text()
+    assert Store(store.data, store.share).authenticate(token)
+    store.remove_console(store.consoles()[0]["id"])
+    assert not store.authenticate(token)
+
+
+def test_pairing_locks_after_wrong_codes(store):
+    code = store.new_code()["code"]
+    for _ in range(store_module.CODE_ATTEMPTS):
+        with pytest.raises(StoreError):
+            store.pair("00000000", "x")
+    with pytest.raises(StoreError):
+        store.pair(code, "x")
+
+
+def test_pairing_code_expires(store, monkeypatch):
+    code = store.new_code()["code"]
+    later = time.time() + store_module.CODE_SECONDS + 1
+    monkeypatch.setattr(store_module.time, "time", lambda: later)
+    with pytest.raises(StoreError):
+        store.pair(code, "x")
+
+
+@pytest.mark.parametrize("name", ["../x", "code/../../x", "other/x", "code", "/etc/passwd", "code/a\\b", "content/hif.nfs"])
+def test_base_refuses_paths(store, name):
+    store.base_begin()
+    with pytest.raises(StoreError):
+        store.base_target(name)
+
+
+def test_base_import(store):
+    with pytest.raises(StoreError):
+        store.base_import()
+    make_disc.base_title(store.share / "base")
+    store.base_import()
+    assert store.base_ready()
+    (store.share / "base/code/fw.img").unlink()
+    with pytest.raises(StoreError, match="fw.img"):
+        store.base_import()
+    assert store.base_ready()   # a bad import leaves the working one in place
+
+
+def fake_builder(disc, mode, store, out, progress, cancel, artwork):
+    out.mkdir(parents=True)
+    data = bytes(range(256)) * 40
+    (out / "00000000.app").write_bytes(data)
+    while disc.path.name == "slow.iso":
+        if cancel.wait(0.02):
+            raise convert.Cancelled
+    return [{"name": "00000000.app", "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}]
+
+
+def wait_for(check):
+    for _ in range(200):
+        if check():
+            return
+        time.sleep(0.02)
+    raise AssertionError("timed out")
+
+
+def test_jobs(store):
+    for n in ("a.iso", "slow.iso"):
+        (store.games / n).write_bytes(header())
+    keys = {d.path.name: d.key for d in discs.scan(store.games)[0]}
+    q = JobQueue(store, builder=fake_builder)
+    job = q.add(keys["a.iso"], "gamepad_cc")
+    wait_for(lambda: job.status == "ready")
+    assert q.add(keys["a.iso"], "gamepad_cc") is job        # no duplicate work
+    slow = q.add(keys["slow.iso"], "gamepad_cc")
+    wait_for(lambda: slow.status == "running")
+    q.remove(slow.id)
+    wait_for(lambda: slow.id not in q.cancels)
+    assert not (store.packages / slow.id).exists()
+    again = JobQueue(store, builder=fake_builder)           # a restart keeps finished packages
+    assert again.get(job.id).manifest
+    again.remove(job.id)
+    assert not (store.packages / job.id).exists()
+
+
+def test_console_api(store):
+    asyncio.run(_console_api(store))
+
+
+async def _console_api(store):
+    (store.games / "a.iso").write_bytes(header())
+    jobs = JobQueue(store, builder=fake_builder)
+    async with TestClient(TestServer(web.console_app(store, jobs))) as c:
+        assert (await (await c.get("/v1/hello")).text()).startswith("wiibeam\t")
+        for path in ("/v1/status", "/v1/games", "/v1/jobs", "/api/overview", "/"):
+            assert (await c.get(path)).status == 401, path
+        assert (await c.post("/v1/pair", data="garbage")).status == 400
+        r = await c.post("/v1/pair", json={"code": store.new_code()["code"], "name": "x"})
+        auth = {"Authorization": "Bearer " + (await r.text()).strip().split("\t")[1]}
+        key = (await (await c.get("/v1/games", headers=auth)).text()).split("\t")[0]
+        assert (await c.post("/v1/keys", headers=auth, json={"wii_common": "00" * 16, "wiiu_common": "00" * 16})).status == 400
+        assert (await c.post("/v1/jobs", headers=auth, json={"game": key, "mode": "nope"})).status == 400
+        job = (await (await c.post("/v1/jobs", headers=auth, json={"game": key, "mode": "gamepad_cc"})).text()).split("\t")[0]
+        for _ in range(100):
+            if "\tready\t" in await (await c.get(f"/v1/jobs/{job}", headers=auth)).text():
+                break
+            await asyncio.sleep(0.02)
+        name, size, sha = (await (await c.get(f"/v1/jobs/{job}/files", headers=auth)).text()).strip().split("\t")
+        url = f"/v1/jobs/{job}/files/{name}"
+        first = await (await c.get(url, headers=auth)).read()
+        r = await c.get(url, headers={**auth, "Range": "bytes=5000-"})
+        assert r.status == 206
+        assert hashlib.sha256(first[:5000] + await r.read()).hexdigest() == sha and len(first) == int(size)
+        assert (await c.get(f"/v1/jobs/{job}/files/..%2F..%2Fconsoles.json", headers=auth)).status == 404
+
+        await c.post("/v1/base", headers=auth)
+        assert (await c.put("/v1/base/code/app.xml", headers=auth, data=b"x")).status == 200
+        assert (await c.post("/v1/base-finish", headers=auth)).status == 400
+
+
+def test_admin_api(store, tmp_path):
+    asyncio.run(_admin_api(store, tmp_path))
+
+
+async def _admin_api(store, tmp_path):
+    bundled, config = tmp_path / "bundled", tmp_path / "ha"
+    bundled.mkdir(), config.mkdir()
+    (bundled / "manifest.json").write_text('{"version": "1"}')
+    jobs = JobQueue(store, builder=fake_builder)
+    ours = {"X-WiiBeam": "1"}
+    integration = Integration(bundled, config)
+    async with TestClient(TestServer(web.admin_app(store, jobs, integration, None))) as c:
+        assert (await c.get("/")).status == 200
+        assert (await c.post("/api/code")).status == 403        # cross-site requests lack the header
+        data = header() + bytes(5000)
+        for at in range(0, len(data), 2000):
+            r = await c.put(f"/api/upload/My%20Game.iso?offset={at}&total={len(data)}", data=data[at:at + 2000], headers=ours)
+            assert r.status == 200
+        assert (store.games / "My Game.iso").read_bytes() == data
+        for name in ("..%2Fx.iso", "x.exe", ".hidden.iso"):
+            assert (await c.put(f"/api/upload/{name}?offset=0&total=1", data=b"x", headers=ours)).status in (400, 404)
+        assert (await c.put("/api/upload/bad.iso?offset=0&total=3", data=b"abc", headers=ours)).status == 400
+        assert (await c.post("/api/integration", headers=ours)).status == 200
+        o = await (await c.get("/api/overview")).json()
+        assert o["remote_ready"] and [g["file"] for g in o["games"]] == ["My Game.iso"]
+    async with TestClient(TestServer(web.admin_app(store, jobs, integration))) as c:
+        assert (await c.get("/")).status == 403     # only Home Assistant's ingress proxy gets in
+
+
+def test_cancel_stops_a_running_tool(tmp_path):
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()
+    began = time.time()
+    with pytest.raises(convert.Cancelled):
+        convert.run(["sleep", "30"], "Sleep", cancel, tmp_path)
+    assert time.time() - began < 5
