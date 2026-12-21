@@ -1,18 +1,23 @@
 #include "net.h"
 #include "ui.h"
-#include <coreinit/thread.h>
-#include <coreinit/time.h>
+#include <SDL.h>
 #include <cstdio>
 #include <cstring>
 #include <curl/curl.h>
 #include <mbedtls/sha256.h>
 #include <memory>
-#include <nn/ac.h>
+#include <mutex>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __WIIU__
+#include <nn/ac.h>
+#endif
 
 namespace {
 std::string certificates;
+// Idle connections. Opening an encrypted one is slow on the Wii U, so each is used again.
+std::vector<CURL *> idle;
+std::mutex idleLock;
 constexpr size_t MAX_REPLY = 2 * 1024 * 1024;
 constexpr size_t FILE_BUFFER = 1024 * 1024;
 
@@ -33,14 +38,22 @@ struct File {
     File(const File &) = delete;
 };
 
+CURL *takeHandle() {
+    std::lock_guard guard(idleLock);
+    if (idle.empty()) return curl_easy_init();
+    CURL *c = idle.back();
+    idle.pop_back();
+    return c;
+}
+
 struct Request {
-    CURL *c = curl_easy_init();
+    CURL *c = takeHandle();
     curl_slist *headers = nullptr;
     std::string reply;
     char message[CURL_ERROR_SIZE]{};
     const Tick *tick = nullptr;
     uint64_t base = 0, total = 0;
-    OSTime lastTick = 0;
+    Uint64 lastTick = 0;
 
     Request(const std::string &url, const std::string &token) {
         if (!c) throw Error("The network could not be started.");
@@ -71,8 +84,8 @@ struct Request {
         curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION,
                          +[](void *self, curl_off_t, curl_off_t down, curl_off_t, curl_off_t up) -> int {
                              auto *r = static_cast<Request *>(self);
-                             OSTime now = OSGetTime();
-                             if (!r->tick || now - r->lastTick < (OSTime) OSMillisecondsToTicks(100)) return 0;
+                             Uint64 now = SDL_GetTicks64();
+                             if (!r->tick || now - r->lastTick < 100) return 0;
                              r->lastTick = now;
                              return (*r->tick)(r->base + (uint64_t) (down + up), r->total) ? 0 : 1;
                          });
@@ -90,8 +103,10 @@ struct Request {
         return status;
     }
     ~Request() {
+        curl_easy_reset(c); // forgets the address and key, keeps the connection
         curl_slist_free_all(headers);
-        curl_easy_cleanup(c);
+        std::lock_guard guard(idleLock);
+        idle.push_back(c);
     }
     Request(const Request &) = delete;
 };
@@ -166,8 +181,10 @@ std::string encodePath(const std::string &s) {
 }
 
 void Server::init() {
+#ifdef __WIIU__
     nn::ac::Initialize();
     nn::ac::ConnectAsync();
+#endif
     curl_global_init(CURL_GLOBAL_DEFAULT);
     File f("/vol/content/cacert.pem", "rb");
     char chunk[4096];
@@ -175,8 +192,12 @@ void Server::init() {
 }
 
 void Server::cleanup() {
+    for (CURL *c : idle) curl_easy_cleanup(c);
+    idle.clear();
     curl_global_cleanup();
+#ifdef __WIIU__
     nn::ac::Finalize();
+#endif
 }
 
 void Server::find(const std::string &address) {
@@ -199,7 +220,7 @@ void Server::find(const std::string &address) {
 }
 
 Rows Server::request(const char *method, const std::string &path, const std::string *body) {
-    Tick tick = [](uint64_t, uint64_t) { return ui::progress("Please wait", "Contacting your server...", 0, 0); };
+    Tick tick = [](uint64_t, uint64_t) { return !ui::cancelled(); };
     Request r(url + path, token);
     r.tick = &tick;
     curl_easy_setopt(r.c, CURLOPT_CUSTOMREQUEST, method);
@@ -228,6 +249,16 @@ Rows Server::request(const char *method, const std::string &path, const std::str
 Rows Server::get(const std::string &path) { return request("GET", path, nullptr); }
 Rows Server::post(const std::string &path, const std::string &json) { return request("POST", path, &json); }
 void Server::remove(const std::string &path) { request("DELETE", path, nullptr); }
+
+std::string Server::picture(const std::string &path) {
+    Tick tick = [](uint64_t, uint64_t) { return ui::running(); };
+    Request r(url + path, token);
+    r.tick = &tick;
+    long status = r.perform();
+    if (status == 401 || status == 404) return "";
+    check(status, r.reply);
+    return std::move(r.reply);
+}
 
 void Server::upload(const std::string &path, const std::string &file, uint64_t size, const Tick &tick) {
     File f(file, "rb");
@@ -316,7 +347,7 @@ void Server::download(const std::string &path, const std::string &file, uint64_t
         if (attempt >= 4) throw Error(problem + " Try again; finished parts are kept.");
         for (int i = 0; i < 30; i++) {
             if (!tick(have, size)) throw Stopped{};
-            OSSleepTicks(OSMillisecondsToTicks(100));
+            SDL_Delay(100);
         }
     }
 }

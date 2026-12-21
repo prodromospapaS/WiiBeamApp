@@ -1,0 +1,88 @@
+until Welcome to WiiBeam
+shot 01-welcome
+key A
+until Setup 1 of 4: Server
+type http://127.0.0.1:8098
+wait 200
+shot 02-address
+key PLUS
+until Not encrypted
+key A
+until Setup 2 of 4: Pairing
+type ABCD234
+wait 100
+tap 634 290
+wait 200
+shot 04-code
+key PLUS
+until Setup 3 of 4: Pick an installed Wii title
+shot 05-base
+key DOWN
+key UP
+key A
+until Setup 4 of 4: Console keys
+shot 06-keys
+key A
+until Setup complete
+key A
+until Library
+wait 6000
+shot 10-library
+key RIGHT
+key STICKDOWN
+wait 500
+shot 11-library-moved
+key X
+until Genre
+shot 12-genres
+key DOWN
+key A
+until Library
+shot 13-filtered
+key B
+wait 200
+key Y
+until Search
+type zelda
+wait 200
+shot 14-search
+key PLUS
+until Library
+shot 15-search-result
+key B
+wait 300
+key A
+until The Legend of Zelda: Skyward Sword
+shot 16-game
+key UP
+key A
+key PLUS
+until Preparing
+shot 18-preparing
+key B
+until Library
+key R
+until Downloads
+wait 1000
+shot 19-downloads
+wait 9000
+shot 20-downloads-ready
+key A
+until The Legend of Zelda: Skyward Sword
+shot 21-job
+key A
+until Where should it be installed?
+shot 22-where
+key A
+until Downloading
+shot 23-downloading
+until Installing
+shot 24-installing
+until Installed
+shot 25-installed
+key A
+until Downloads
+shot 26-empty
+key R
+until Settings
+shot 27-settings

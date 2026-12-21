@@ -61,11 +61,12 @@ unpair it if you give the card away.
 
 ## Development
 
-Both scripts need only Docker.
+All scripts need only Docker.
 
 ```sh
 wiibeam/test.sh   # server tests, using synthetic discs
 wiiu/build.sh     # builds wiiu/build/wiibeam.wuhb
+wiiu/preview/run.sh  # runs the Wii U UI on your PC and saves screenshots
 ```
 
 | Folder | Contents |

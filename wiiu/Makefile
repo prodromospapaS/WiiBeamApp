@@ -7,9 +7,9 @@ include $(DEVKITPRO)/wut/share/wut_rules
 ROOTS := $(DEVKITPRO)/wut $(DEVKITPRO)/wut/usr $(DEVKITPRO)/portlibs/wiiu $(DEVKITPRO)/portlibs/ppc
 OBJ   := $(patsubst source/%.cpp,$(BUILD)/%.o,$(wildcard source/*.cpp))
 CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers -ffunction-sections $(MACHDEP) \
-            -D__WIIU__ -D__WUT__ $(ROOTS:%=-I%/include)
+            -D__WIIU__ -D__WUT__ $(ROOTS:%=-I%/include) -I$(DEVKITPRO)/portlibs/wiiu/include/SDL2
 LDFLAGS  := $(ARCH) $(RPXSPECS) -Wl,--gc-sections
-LIBS     := $(ROOTS:%=-L%/lib) -lmocha -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lbrotlidec -lbrotlicommon -lz -lwut
+LIBS     := $(ROOTS:%=-L%/lib) -lmocha -lSDL2_ttf -lharfbuzz -lfreetype -lbz2 -lSDL2_image -lpng -ljpeg -lwebp -lSDL2 -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lbrotlidec -lbrotlicommon -lz -lwut
 
 .DEFAULT_GOAL := $(BUILD)/$(TARGET).wuhb
 

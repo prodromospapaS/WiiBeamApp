@@ -1,9 +1,10 @@
-"""Home menu icon and boot screens, as the uncompressed TGA files the Wii U expects."""
+"""Home menu icon and boot screens as the uncompressed TGA files the Wii U expects, and box covers."""
 from __future__ import annotations
 
 import io
 import logging
 import textwrap
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -54,3 +55,37 @@ def write(meta: Path, disc: Disc, download: bool) -> None:
             tv = image
         image = image or (tv if name == "bootDrcTex" else None) or _draw(disc.title, size)
         image.convert(mode).resize(size, Image.Resampling.LANCZOS).save(meta / f"{name}.tga", "TGA")
+
+
+COVER = "https://art.gametdb.com/wii/cover/{lang}/{id}.png"
+COVER_LANGS = {"E": "US", "N": "US", "J": "JA", "K": "KO", "Q": "KO", "T": "KO", "D": "DE", "F": "FR", "S": "ES",
+               "I": "IT", "H": "NL", "U": "AU", "R": "RU", "W": "ZH"}
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def cover(game_id: str, cache: Path) -> Path | None:
+    """Front cover for a game ID, downloaded once. A game without one is remembered too."""
+    cache.mkdir(parents=True, exist_ok=True)
+    png, missing = cache / f"{game_id}.png", cache / f"{game_id}.none"
+    if png.exists():
+        return png
+    if missing.exists():
+        return None
+    for lang in dict.fromkeys((COVER_LANGS.get(game_id[3], "EN"), "EN", "US", "JA")):
+        request = urllib.request.Request(COVER.format(lang=lang, id=game_id), headers={"User-Agent": "WiiBeam"})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as r:
+                data = r.read(MAX_IMAGE)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                continue
+            return None
+        except OSError:
+            return None         # offline: try again next time
+        if data.startswith(PNG):
+            tmp = png.with_suffix(f".{threading.get_ident()}.tmp")
+            tmp.write_bytes(data)
+            tmp.replace(png)
+            return png
+    missing.touch()
+    return None

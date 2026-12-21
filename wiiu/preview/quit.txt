@@ -1,0 +1,9 @@
+# Closes the app in the middle of a conversion.
+until Library
+key A
+until Animal Crossing: City Folk
+key PLUS
+until Preparing
+wait 1500
+shot 50-closing
+quit

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import __version__, discs
+from . import __version__, artwork, discs
 from .firmware import DEFAULT_MODE, MODES
 from .integration import Integration
 from .jobs import JobQueue
@@ -97,7 +97,17 @@ async def base_finish(request):
 
 async def games(request):
     found, _ = await asyncio.to_thread(discs.scan, request.app[STORE].games)
-    return tsv(*((d.key, d.game_id, d.size, d.title) for d in found))
+    return tsv(*((d.key, d.game_id, d.size, d.title, d.genre) for d in found))
+
+
+async def cover(request):
+    game_id = request.match_info["id"]
+    if not request.app[JOBS].download_artwork:
+        raise web.HTTPNotFound
+    path = await asyncio.to_thread(artwork.cover, game_id, request.app[STORE].data / "covers")
+    if not path:
+        raise web.HTTPNotFound
+    return web.FileResponse(path)
 
 
 async def modes(_):
@@ -149,6 +159,7 @@ def console_app(store: Store, jobs: JobQueue) -> web.Application:
         web.post("/v1/keys", put_keys), web.post("/v1/base", base_begin),
         web.put("/v1/base/{name:.+}", base_file), web.post("/v1/base-finish", base_finish),
         web.get("/v1/games", games), web.get("/v1/modes", modes),
+        web.get("/v1/covers/{id:[A-Z0-9]{6}}", cover),
         web.get("/v1/jobs", job_list), web.post("/v1/jobs", job_add), web.get("/v1/jobs/{id}", job_get),
         web.delete("/v1/jobs/{id}", job_delete), web.get("/v1/jobs/{id}/files", job_files),
         web.get("/v1/jobs/{id}/files/{name}", job_file)])

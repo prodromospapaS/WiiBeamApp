@@ -1,15 +1,17 @@
 """Run with ./test.sh. Uses only synthetic data."""
 import asyncio
 import hashlib
+import io
 import struct
 import threading
 import time
+import urllib.error
 
 import make_disc
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from wiibeam import convert, discs, firmware, nfs, store as store_module, web
+from wiibeam import artwork, convert, discs, firmware, nfs, store as store_module, web
 from wiibeam.integration import Integration
 from wiibeam.jobs import JobQueue
 from wiibeam.store import Store, StoreError
@@ -201,6 +203,9 @@ async def _console_api(store):
         assert (await c.post("/v1/pair", data="garbage")).status == 400
         r = await c.post("/v1/pair", json={"code": store.new_code()["code"], "name": "x"})
         auth = {"Authorization": "Bearer " + (await r.text()).strip().split("\t")[1]}
+        jobs.download_artwork = False
+        assert (await c.get("/v1/covers/RTSE01")).status == 401
+        assert (await c.get("/v1/covers/RTSE01", headers=auth)).status == 404
         key = (await (await c.get("/v1/games", headers=auth)).text()).split("\t")[0]
         assert (await c.post("/v1/keys", headers=auth, json={"wii_common": "00" * 16, "wiiu_common": "00" * 16})).status == 400
         assert (await c.post("/v1/jobs", headers=auth, json={"game": key, "mode": "nope"})).status == 400
@@ -249,6 +254,23 @@ async def _admin_api(store, tmp_path):
         assert o["remote_ready"] and [g["file"] for g in o["games"]] == ["My Game.iso"]
     async with TestClient(TestServer(web.admin_app(store, jobs, integration))) as c:
         assert (await c.get("/")).status == 403     # only Home Assistant's ingress proxy gets in
+
+
+def test_covers(tmp_path, monkeypatch):
+    asked = []
+
+    def fake_open(request, timeout):
+        asked.append(request.full_url)
+        if "/EN/" in request.full_url and "RTSP01" in request.full_url:
+            return io.BytesIO(artwork.PNG + b"x")
+        raise urllib.error.HTTPError(request.full_url, 404, "", {}, None)
+
+    monkeypatch.setattr(artwork.urllib.request, "urlopen", fake_open)
+    assert artwork.cover("RTSP01", tmp_path).read_bytes() == artwork.PNG + b"x"
+    assert artwork.cover("RXXE01", tmp_path) is None
+    before = len(asked)
+    assert artwork.cover("RTSP01", tmp_path) and artwork.cover("RXXE01", tmp_path) is None
+    assert len(asked) == before     # both answers are remembered
 
 
 def test_cancel_stops_a_running_tool(tmp_path):

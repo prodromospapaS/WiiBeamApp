@@ -185,7 +185,8 @@ void uploadBase(Server &server, const Title &title) {
     server.post("/base");
     for (auto &i : items) {
         server.upload("/base/" + encodePath(i.name), i.path, i.size, [&](uint64_t now, uint64_t) {
-            return ui::progress("Copying base title", title.name + "\n" + i.name, done + now, total);
+            ui::report(title.name + "\n" + i.name, done + now, total);
+            return !ui::cancelled();
         });
         done += i.size;
     }
@@ -222,7 +223,7 @@ void install(const std::string &folderOnSd, bool usb, const std::string &name) {
     while (!state.done) { // must finish: the system still uses the buffers above
         MCP_InstallGetProgress(mcp.handle, progress.get());
         bool known = progress->inProgress == 1;
-        ui::progress("Installing", name, known ? progress->sizeProgress : 0, known ? progress->sizeTotal : 0, false);
+        ui::report(name, known ? progress->sizeProgress : 0, known ? progress->sizeTotal : 0);
         OSSleepTicks(OSMillisecondsToTicks(50));
     }
     const uint32_t e = (uint32_t) state.result;

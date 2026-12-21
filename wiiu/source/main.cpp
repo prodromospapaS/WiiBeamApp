@@ -1,12 +1,15 @@
 #include "console.h"
 #include "net.h"
 #include "ui.h"
+#include <SDL.h>
+#undef main
 #include <algorithm>
-#include <coreinit/energysaver.h>
-#include <coreinit/time.h>
 #include <cstdio>
 #include <cstdlib>
 #include <sys/stat.h>
+#ifdef __WIIU__
+#include <coreinit/energysaver.h>
+#endif
 
 namespace {
 const std::string SD = "fs:/vol/external01/";
@@ -42,6 +45,21 @@ bool loadSettings() {
     return !server.url.empty() && !server.token.empty();
 }
 
+// Runs one request beside the screen.
+Rows ask(const std::string &title, const std::function<Rows()> &request) {
+    Rows rows;
+    ui::work(title, [&] { rows = request(); });
+    return rows;
+}
+
+// Lists from the server must have the columns this version expects.
+Rows ask(const std::string &title, const std::string &path, size_t columns) {
+    Rows rows = ask(title, [&] { return server.get(path); });
+    for (auto &r : rows)
+        if (r.size() < columns) throw Error("The server sent an unexpected answer. Update WiiBeam in Home Assistant.");
+    return rows;
+}
+
 // Runs one action and shows any problem. Returns false if it did not finish.
 template <typename F> bool attempt(const std::string &title, F &&action) {
     std::string problem;
@@ -61,19 +79,18 @@ bool setupAddress() {
     static std::string address;
     while (ui::running()) {
         if (!ui::keyboard("Setup 1 of 4: Server",
-                          "Type the address you use to open Home Assistant from outside your home, "
-                          "for example myhome.duckdns.org",
-                          address, 200))
+                          "Type the address you use for Home Assistant away from home, such as myhome.duckdns.org",
+                          address, 200, ui::Mode::Address))
             return false;
         if (address.rfind("http://", 0) == 0 &&
             !ui::confirm("Not encrypted", "This address starts with http://, so others on the network could read the "
                                           "console's access key. Only use it inside your own home network."))
             continue;
-        if (attempt("Server not found", [] {
-                server.token.clear();
-                server.find(address);
-            }))
+        Server found;
+        if (attempt("Server not found", [&] { ui::work("Finding your server", [&] { found.find(address); }); })) {
+            server = found;
             return true;
+        }
     }
     return false;
 }
@@ -83,10 +100,12 @@ bool setupPairing() {
         std::string typed;
         if (!ui::keyboard("Setup 2 of 4: Pairing",
                           "In Home Assistant, open WiiBeam and choose Create pairing code. Type the 8 characters here.",
-                          typed, 8))
+                          typed, 8, ui::Mode::Code))
             return false;
         if (attempt("Pairing failed", [&] {
-                Rows r = server.post("/pair", "{\"code\":" + jsonText(typed) + ",\"name\":\"Wii U\"}");
+                Rows r = ask("Pairing", [&] {
+                    return server.post("/pair", "{\"code\":" + jsonText(typed) + ",\"name\":\"Wii U\"}");
+                });
                 if (r.empty() || r[0].size() < 2) throw Error("The server sent an unexpected answer.");
                 server.token = r[0][1];
                 saveSettings();
@@ -96,60 +115,99 @@ bool setupPairing() {
     return false;
 }
 
-bool setupBase() {
+bool setupBase(const std::string &step) {
     std::vector<console::Title> titles;
-    if (!attempt("Base title", [&] { titles = console::wiiTitles(); })) return false;
+    if (!attempt("Base title", [&] { ui::work(step + "Base title", [&] { titles = console::wiiTitles(); }); })) return false;
     if (titles.empty()) {
-        ui::message("Setup 3 of 4: Base title",
+        ui::message(step + "Base title",
                     "Converted games are built around a Wii title from your own console, but none is installed here.\n\n"
                     "Reinstall a Wii game you own from the eShop, or copy one you dumped to share/wiibeam/base in Home "
                     "Assistant and import it on the WiiBeam page. Then open this app again.");
         return false;
     }
-    ui::Lines names;
-    for (auto &t : titles) names.push_back(t.name + " (" + t.device + ")");
-    int at = ui::menu("Setup 3 of 4: Pick an installed Wii title", names);
+    std::vector<ui::Choice> names;
+    for (auto &t : titles) names.push_back({t.name, t.device == "USB" ? "On USB storage" : "In console memory"});
+    int at = ui::list(step + "Pick an installed Wii title", names).index;
     if (at < 0) return false;
     return attempt("Base title", [&] {
         ui::allowHome(false);
-        console::uploadBase(server, titles[at]);
+        ui::work("Copying base title", [&] { console::uploadBase(server, titles[at]); });
         ui::allowHome(true);
     });
 }
 
-bool setupKeys() {
-    if (!ui::confirm("Setup 4 of 4: Console keys",
+bool setupKeys(const std::string &step) {
+    if (!ui::confirm(step + "Console keys",
                      "Your server needs two encryption keys to build games for the Wii U. WiiBeam can read them from this "
                      "console and send them to your server.\n\nThey are the same on every Wii U. Keys unique to this "
                      "console are not sent.",
                      "Send keys"))
         return false;
-    return attempt("Console keys", [] { server.post("/keys", console::keysJson()); });
+    return attempt("Console keys", [] { ask("Console keys", [] { return server.post("/keys", console::keysJson()); }); });
 }
 
 bool finishSetup() {
     bool base = false, keys = false;
     if (!attempt("Server", [&] {
-            for (auto &r : server.get("/status")) {
-                if (r.size() < 2) continue;
+            for (auto &r : ask("WiiBeam", "/status", 2)) {
                 if (r[0] == "base") base = r[1] == "1";
                 if (r[0] == "keys") keys = r[1] == "1";
             }
         }))
         return false;
-    if (!base && !setupBase()) return false;
-    if (!keys && !setupKeys()) return false;
+    if (!base && !setupBase("Setup 3 of 4: ")) return false;
+    if (!keys && !setupKeys("Setup 4 of 4: ")) return false;
     if (!base || !keys) ui::message("Setup complete", "Your Wii U and server are ready.");
+    Server copy = server; // the cover thread keeps its own
+    ui::setCoverSource([copy](const std::string &id) mutable { return copy.picture("/covers/" + encodePath(id)); });
     return true;
 }
 
-bool runSetup() { return setupAddress() && setupPairing() && finishSetup(); }
+// Stopping halfway keeps the connection that worked before.
+bool runSetup() {
+    const Server before = server;
+    if (!setupAddress()) return false;
+    if (!setupPairing()) {
+        server = before;
+        return false;
+    }
+    return finishSetup();
+}
 
-void installJob(const std::string &id, const std::string &name) {
-    Rows files = server.get("/jobs/" + id + "/files");
-    uint64_t total = 0, done = 0;
+using Job = std::vector<std::string>;
+enum { ID, STATUS, PERCENT, GAME, NAME, DETAIL, JOB_COLUMNS };
+
+void downloadFiles(const Job &job, const Rows &files, const std::string &folder, uint64_t total) {
+    Uint64 started = 0;
+    uint64_t startedAt = 0, done = 0;
     for (auto &f : files) {
-        if (f.size() < 3 || f[0].find('/') != std::string::npos) throw Error("The server sent an unexpected file list.");
+        uint64_t size = strtoull(f[1].c_str(), nullptr, 10);
+        server.download("/jobs/" + job[ID] + "/files/" + encodePath(f[0]), folder + "/" + f[0], size, f[2],
+                        [&](uint64_t now, uint64_t) {
+                            uint64_t at = done + now;
+                            if (!started || at < startedAt) {
+                                started = SDL_GetTicks64();
+                                startedAt = at;
+                            }
+                            uint64_t seconds = (SDL_GetTicks64() - started) / 1000;
+                            std::string text = job[NAME] + "\n" + mb(at) + " of " + mb(total);
+                            if (seconds > 5) text += "  (" + mb((at - startedAt) / seconds) + " per second)";
+                            ui::report(text + "\n\nYou can stop and continue later.", at, total);
+                            return !ui::cancelled();
+                        });
+        done += size;
+    }
+}
+
+void installJob(const Job &job) {
+    const std::string &id = job[ID], &name = job[NAME];
+    if (id.empty() || id.find_first_not_of("0123456789abcdef") != std::string::npos)
+        throw Error("The server sent an unexpected answer.");
+    Rows files = ask(name, "/jobs/" + id + "/files", 3);
+    uint64_t total = 0;
+    for (auto &f : files) {
+        if (f[0].empty() || f[0][0] == '.' || f[0].find('/') != std::string::npos)
+            throw Error("The server sent an unexpected file list.");
         total += strtoull(f[1].c_str(), nullptr, 10);
     }
     if (files.empty()) throw Error("This package has no files.");
@@ -160,11 +218,13 @@ void installJob(const std::string &id, const std::string &name) {
 
     bool usb = false;
     if (console::usbAttached()) {
-        int where = ui::menu("Install to (" + mb(total) + ")", {"USB storage", "Console memory (NAND)"});
+        int where = ui::list("Where should it be installed?",
+                             {{"USB storage", "Needs " + mb(total)}, {"Console memory", "Needs " + mb(total)}})
+                        .index;
         if (where < 0) return;
         usb = where == 0;
     } else if (!ui::confirm("Install " + name,
-                            "No Wii U USB storage was found. Install " + mb(total) + " to console memory?")) {
+                            "No Wii U USB storage was found. Install " + mb(total) + " to console memory?", "Install")) {
         return;
     }
 
@@ -180,118 +240,179 @@ void installJob(const std::string &id, const std::string &name) {
     if (console::freeSpace(SD) < needed) throw Error("The SD card needs " + mb(needed) + " of free space for this game.");
 
     ui::allowHome(false);
-    OSTime started = 0;
-    uint64_t startedAt = 0;
-    for (auto &f : files) {
-        uint64_t size = strtoull(f[1].c_str(), nullptr, 10);
-        server.download("/jobs/" + id + "/files/" + encodePath(f[0]), folder + "/" + f[0], size, f[2],
-                        [&](uint64_t now, uint64_t) {
-                            uint64_t at = done + now;
-                            if (!started || at < startedAt) {
-                                started = OSGetTime();
-                                startedAt = at;
-                            }
-                            uint64_t seconds = OSTicksToSeconds(OSGetTime() - started);
-                            std::string text = name + "\n" + mb(at) + " of " + mb(total);
-                            if (seconds > 5) text += "    " + mb((at - startedAt) / seconds) + "/s";
-                            return ui::progress("Downloading", text + "\nYou can stop and continue later.", at, total);
-                        });
-        done += size;
-    }
-    console::install(rel, usb, name);
-    console::removeFolder(folder);
+    ui::work("Downloading", [&] { downloadFiles(job, files, folder, total); }, "Stop", job[GAME]);
+    ui::work(
+        "Installing",
+        [&] {
+            console::install(rel, usb, name);
+            console::removeFolder(folder);
+        },
+        "", job[GAME]);
     ui::allowHome(true);
     try {
-        server.remove("/jobs/" + id);
-    } catch (const Error &) {
-        // The game is installed; a leftover package can be removed in Home Assistant.
+        ui::work("Finishing", [&] { server.remove("/jobs/" + id); });
+    } catch (...) {
+        // The game is installed; a leftover package can be removed on the Downloads page.
     }
     ui::message("Installed", name + " is ready on the Wii U Menu.");
 }
 
-void watchJob(const std::string &id) {
-    while (ui::running()) {
-        Rows r = server.get("/jobs/" + id);
-        if (r.empty() || r[0].size() < 6) throw Error("The server sent an unexpected answer.");
-        const auto &j = r[0];
-        if (j[1] == "ready") return installJob(id, j[4]);
-        if (j[1] == "failed") throw Error(j[5]);
-        uint64_t percent = strtoull(j[2].c_str(), nullptr, 10);
-        std::string text = j[4] + "\n" + j[5] + "\n\nThis runs on your server. You can press B and come back later.";
-        const OSTime next = OSGetTime() + OSSecondsToTicks(3);
-        while (OSGetTime() < next)
-            if (!ui::progress("Preparing", text, percent, 100)) return;
-    }
+// Follows a conversion on the server, then installs the result.
+void watchJob(Job job) {
+    ui::work(
+        "Preparing",
+        [&] {
+            while (job[STATUS] != "ready") {
+                if (job[STATUS] == "failed") throw Error(job[DETAIL]);
+                ui::report(job[NAME] + "\n" + job[DETAIL] +
+                               "\n\nThis runs on your server. You can press B and find it under Downloads later.",
+                           strtoull(job[PERCENT].c_str(), nullptr, 10), 100);
+                for (int i = 0; i < 30; i++) {
+                    if (ui::cancelled()) throw Stopped{};
+                    SDL_Delay(100);
+                }
+                Rows r = server.get("/jobs/" + job[ID]);
+                if (r.empty() || r[0].size() < JOB_COLUMNS) throw Error("The server sent an unexpected answer.");
+                job = r[0];
+            }
+        },
+        "Leave", job[GAME]);
+    installJob(job);
 }
 
-void chooseGame() {
-    Rows games = server.get("/games"), modes = server.get("/modes");
-    if (games.empty())
-        return ui::message("Library", "There are no games yet. Add your disc dumps on the WiiBeam page in Home Assistant.");
-    ui::Lines names, modeNames;
+ui::Result showLibrary() {
+    static ui::LibraryState state;
+    Rows rows, modes;
+    if (!attempt("Library", [&] {
+            rows = ask("Library", "/games", 5);
+            modes = ask("Library", "/modes", 3);
+        }))
+        return ui::list("", {}, 0, ui::LibraryTab, "Your library could not be loaded.\nSwitch pages with L or R to try again.");
+    std::vector<ui::Game> games;
+    for (auto &g : rows) games.push_back({g[0], g[1], g[3], g[4], strtoull(g[2].c_str(), nullptr, 10)});
+    std::vector<std::string> names;
     int start = 0;
-    for (auto &g : games) {
-        if (g.size() < 4) throw Error("The server sent an unexpected answer.");
-        names.push_back(g[3]);
-    }
     for (auto &m : modes) {
-        if (m.size() < 3) throw Error("The server sent an unexpected answer.");
-        if (m[1] == "1") start = (int) modeNames.size();
-        modeNames.push_back(m[2]);
+        if (m[1] == "1") start = (int) names.size();
+        names.push_back(m[2]);
     }
-    int at = 0;
-    while ((at = ui::menu("Library", names, at)) >= 0) {
-        int mode = ui::menu("How should the GamePad work?", modeNames, start);
+    while (ui::running()) {
+        ui::Result r = ui::library(games, state);
+        if (r.index < 0) return r;
+        const ui::Game &game = games[r.index];
+        int mode = ui::gamePage(game, names, start);
         if (mode < 0) continue;
-        Rows job = server.post("/jobs", "{\"game\":" + jsonText(games[at][0]) + ",\"mode\":" + jsonText(modes[mode][0]) + "}");
-        if (job.empty()) throw Error("The server sent an unexpected answer.");
-        return watchJob(job[0][0]);
+        attempt(game.title, [&] {
+            Rows job = ask("Preparing", [&] {
+                return server.post("/jobs", "{\"game\":" + jsonText(game.key) + ",\"mode\":" + jsonText(modes[mode][0]) + "}");
+            });
+            if (job.empty() || job[0].size() < JOB_COLUMNS) throw Error("The server sent an unexpected answer.");
+            watchJob(job[0]);
+        });
     }
+    return {};
 }
 
-void showJobs() {
-    Rows jobs = server.get("/jobs");
-    if (jobs.empty()) return ui::message("Conversions", "Nothing has been converted yet.");
-    ui::Lines names;
-    for (auto &j : jobs) {
-        if (j.size() < 6) throw Error("The server sent an unexpected answer.");
-        names.push_back((j[1] == "running" ? j[2] + "%" : j[1]) + "  " + j[4]);
+void openJob(const Job &job) {
+    auto remove = [&] { ui::work("Downloads", [&] { server.remove("/jobs/" + job[ID]); }); };
+    if (job[STATUS] == "failed") {
+        if (ui::confirm(job[NAME], "This game could not be prepared.\n\n" + job[DETAIL], "Remove")) remove();
+        return;
     }
-    int at = ui::menu("Conversions", names);
-    if (at >= 0) watchJob(jobs[at][0]);
+    const bool ready = job[STATUS] == "ready";
+    int pick = ui::list(job[NAME], {{ready ? "Download and install" : "Show progress"},
+                                    {ready ? "Delete from server" : "Cancel",
+                                     ready ? "Frees space. Your disc dump is kept." : "Stops preparing this game."}})
+                   .index;
+    if (pick == 0) watchJob(job);
+    if (pick == 1) remove();
 }
 
-void mainMenu() {
+ui::Result showDownloads() {
     int at = 0;
     while (ui::running()) {
-        at = std::max(ui::menu("Main menu", {"Library", "Conversions and downloads", "Run setup again"}, at, ""), 0);
-        if (!ui::running()) return;
-        if (at == 0) attempt("Library", chooseGame);
-        if (at == 1) attempt("Conversions", showJobs);
-        if (at == 2) runSetup();
+        Rows jobs;
+        std::string empty = "Nothing here yet.\nPick a game in your library to prepare it.";
+        if (!attempt("Downloads", [&] { jobs = ask("Downloads", "/jobs", JOB_COLUMNS); }))
+            empty = "Your downloads could not be loaded.\nPress Y to try again.";
+        std::vector<ui::Choice> rows;
+        for (auto &j : jobs) {
+            const bool ready = j[STATUS] == "ready", failed = j[STATUS] == "failed";
+            rows.push_back({j[NAME], failed ? "Failed: " + j[DETAIL] : j[DETAIL],
+                            ready || failed ? -1 : atoi(j[PERCENT].c_str()),
+                            ready ? ui::Choice::Good : failed ? ui::Choice::Bad : ui::Choice::Normal});
+        }
+        ui::Result r = ui::list("", rows, at, ui::DownloadsTab, empty);
+        at = r.focus;
+        if (r.tab != ui::NoTab) return r;
+        if (r.index >= 0) attempt(jobs[r.index][NAME], [&] { openJob(jobs[r.index]); });
     }
+    return {};
+}
+
+ui::Result showSettings() {
+    int at = 0;
+    while (ui::running()) {
+        std::string host = server.url.substr(0, server.url.find("/v1"));
+        if (size_t end = host.find("/api/wiibeam"); end != std::string::npos) host.resize(end);
+        ui::Result r = ui::list("",
+                                {{"Server", host},
+                                 {"Base title", "Copy a different installed Wii title to your server"},
+                                 {"Console keys", "Send the two shared keys to your server again"}},
+                                at, ui::SettingsTab);
+        at = r.focus;
+        if (r.tab != ui::NoTab) return r;
+        if (r.index == 0 && ui::confirm("Server", "Connect this Wii U to a server again? You need a new pairing code from "
+                                                  "the WiiBeam page in Home Assistant."))
+            runSetup();
+        if (r.index == 1 && setupBase("")) ui::message("Base title", "New games will use this title.");
+        if (r.index == 2 && setupKeys("")) ui::message("Console keys", "Your server has the keys.");
+    }
+    return {};
 }
 } // namespace
 
 int main() {
-    ui::init();
+    try {
+        ui::init();
+    } catch (const std::exception &e) {
+        fprintf(stderr, "%s\n", e.what());
+        ui::shutdown();
+        return 1;
+    }
+#ifdef __WIIU__
     IMDisableAPD(); // long downloads must not be cut off by automatic power-down
+#endif
     if (attempt("WiiBeam", [] { Server::init(); })) {
         console::init();
         bool ready = loadSettings() && finishSetup();
         while (ui::running() && !ready) {
-            int c = ui::menu("Welcome", {"Start setup", "Try the saved server again"}, 0, "");
-            if (c == 0) ready = runSetup();
-            if (c == 1) {
-                if (server.token.empty()) ui::message("Setup needed", "Connect this Wii U to your server first.");
-                else ready = finishSetup();
+            if (server.token.empty()) {
+                ui::message("Welcome to WiiBeam",
+                                "Play your own Wii discs from the Wii U Menu.\n\nYour server at home prepares the games, and "
+                                "this app installs them. Setup takes a few minutes. Have the WiiBeam page open in Home "
+                                "Assistant.",
+                            "Start setup");
+                ready = ui::running() && runSetup();
+            } else {
+                int c = ui::list("WiiBeam is not ready", {{"Try again", "Use the saved server"},
+                                                          {"Start setup again", "Connect to a server from the beginning"}})
+                            .index;
+                if (c == 0) ready = finishSetup();
+                if (c == 1) ready = runSetup();
             }
         }
-        mainMenu();
+        for (int tab = ui::LibraryTab; ui::running();) {
+            ui::Result r = tab == ui::LibraryTab ? showLibrary() : tab == ui::DownloadsTab ? showDownloads() : showSettings();
+            if (r.tab != ui::NoTab) tab = r.tab;
+        }
+        ui::stopCovers();
         console::cleanup();
         Server::cleanup();
     }
+#ifdef __WIIU__
     IMEnableAPD();
+#endif
     ui::shutdown();
     return 0;
 }

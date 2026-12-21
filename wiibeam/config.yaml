@@ -1,5 +1,5 @@
 name: WiiBeam
-version: "0.1.0"
+version: "0.2.0"
 slug: wiibeam
 description: Turn your own Wii disc dumps into Wii U channels and send them to your console
 arch: [amd64, aarch64]
@@ -23,7 +23,7 @@ ports:
   8098/tcp: null
 ports_description:
   8098/tcp: Direct Wii U access on the home network (unencrypted)
-backup_exclude: ["packages/*", "work/*"]
+backup_exclude: ["packages/*", "work/*", "covers/*"]
 options:
   download_artwork: true
 schema:
