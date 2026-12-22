@@ -42,7 +42,7 @@ async def errors(request: web.Request, handler):
 
 @web.middleware
 async def console_auth(request: web.Request, handler):
-    if request.path in ("/v1/hello", "/v1/pair", "/v1/stats"):
+    if request.path in ("/v1/hello", "/v1/pair", "/v1/stats", "/v1/speedtest"):
         return await handler(request)
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     if scheme != "Bearer" or not token or not request.app[STORE].authenticate(token):
@@ -52,6 +52,22 @@ async def console_auth(request: web.Request, handler):
 
 def tsv(*rows) -> web.Response:
     return web.Response(text="".join("\t".join(re.sub(r"[\t\r\n]+", " ", str(c)) for c in r) + "\n" for r in rows))
+
+
+async def speedtest(request):
+    """Stream 16 MB from RAM (zero disk) to diagnose raw LAN transfer speed."""
+    total = 16 * 1024 * 1024
+    chunk = b"\0" * (256 * 1024)
+    resp = web.StreamResponse(status=200, headers={
+        "Content-Type": "application/octet-stream",
+        "Content-Length": str(total),
+        "Cache-Control": "no-store",
+    })
+    await resp.prepare(request)
+    for _ in range(total // len(chunk)):
+        await resp.write(chunk)
+    await resp.write_eof()
+    return resp
 
 
 async def hello(_):
@@ -187,7 +203,7 @@ def console_app(store: Store, jobs: JobQueue) -> web.Application:
     app = web.Application(middlewares=[errors, console_auth], client_max_size=64 * 1024)
     app[STORE], app[JOBS] = store, jobs
     app.add_routes([
-        web.get("/v1/hello", hello), web.post("/v1/pair", pair), web.get("/v1/status", status),
+        web.get("/v1/hello", hello), web.get("/v1/speedtest", speedtest), web.post("/v1/pair", pair), web.get("/v1/status", status),
         web.post("/v1/keys", put_keys), web.post("/v1/base", base_begin),
         web.put("/v1/base/{name:.+}", base_file), web.post("/v1/base-finish", base_finish),
         web.get("/v1/games", games), web.get("/v1/games/{key}/variants", game_variants), web.get("/v1/modes", modes),

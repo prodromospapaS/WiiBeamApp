@@ -69,7 +69,7 @@ struct Request {
         curl_easy_setopt(c, CURLOPT_TCP_NODELAY, 1L);
         curl_easy_setopt(c, CURLOPT_SOCKOPTFUNCTION,
                          +[](void *, curl_socket_t fd, curlsocktype) -> int {
-                             int rcv = 512 * 1024;
+                             int rcv = 128 * 1024;
                              setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof(rcv));
                              return CURL_SOCKOPT_OK;
                          });
@@ -402,7 +402,7 @@ void Server::download(const std::string &path, const std::string &file, uint64_t
             r.base = have;
             r.total = size;
             if (have) curl_easy_setopt(r.c, CURLOPT_RESUME_FROM_LARGE, (curl_off_t) have);
-            curl_easy_setopt(r.c, CURLOPT_BUFFERSIZE, 512L * 1024);
+            curl_easy_setopt(r.c, CURLOPT_BUFFERSIZE, 128L * 1024);
             curl_easy_setopt(r.c, CURLOPT_WRITEDATA, &sink);
             curl_easy_setopt(r.c, CURLOPT_WRITEFUNCTION, +[](char *p, size_t, size_t n, void *self) -> size_t {
                 auto *s = static_cast<Sink *>(self);
