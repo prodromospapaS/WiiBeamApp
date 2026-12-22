@@ -13,7 +13,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.5.10";
+const std::string APP_VERSION = "0.5.11";
 const std::string SD = "fs:/vol/external01/";
 const std::string FOLDER = "wiibeam";
 const std::string COVERS_DIR = SD + FOLDER + "/covers";
@@ -340,8 +340,16 @@ void downloadFiles(const Job &job, const Rows &files, const std::string &folder,
                                     if (!eta.empty()) text += " · " + eta;
                                 }
                                 text += ")";
+                                if (seconds > 10 && bps < 1000000 &&
+                                    server.url.find("/api/wiibeam") != std::string::npos) {
+                                    text += "\n\nTip: Switch Server to direct port :8098 for faster LAN speeds.";
+                                } else {
+                                    text += "\n\nYou can stop and continue later.";
+                                }
+                            } else {
+                                text += "\n\nYou can stop and continue later.";
                             }
-                            ui::report(text + "\n\nYou can stop and continue later.", at, total, 3);
+                            ui::report(text, at, total, 3);
                             return !ui::cancelled();
                         });
         done += size;

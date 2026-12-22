@@ -258,11 +258,12 @@ async def overview(request):
     if store.archive_config().get("enabled"):
         jobs.archive.trigger_refresh()
     local_url = await asyncio.to_thread(_local_url)
+    direct_url = re.sub(r":\d+$", ":8098", local_url) if local_url else ""
     return web.json_response({
         "version": __version__, "base": store.base_ready(), "keys": store.keys() is not None,
         "integration": request.app[INTEGRATION].installed(), "remote_ready": request.app[INTEGRATION].current(),
         "remote_library": store.remote_library(), "archive": jobs.archive.status(),
-        "local_url": local_url,
+        "local_url": local_url, "direct_url": direct_url,
         "consoles": store.consoles(), "games": [d.to_dict() for d in found], "problems": problems,
         "modes": MODES, "jobs": [j.public() for j in jobs.list()], "free": shutil.disk_usage(store.packages).free})
 

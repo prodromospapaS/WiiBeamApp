@@ -1,5 +1,5 @@
 name: WiiBeam
-version: "0.5.7"
+version: "0.5.11"
 slug: wiibeam
 description: Turn your own Wii disc dumps into Wii U channels and send them to your console
 arch: [amd64, aarch64]
@@ -20,7 +20,7 @@ map:
 # The Wii U normally connects through Home Assistant's own address. Publishing this port is optional and
 # only for use at home, because it is not encrypted.
 ports:
-  8098/tcp: null
+  8098/tcp: 8098
 ports_description:
   8098/tcp: Direct Wii U access on the home network (unencrypted)
 backup_exclude: ["packages/*", "work/*", "downloads/*", "covers/*"]
