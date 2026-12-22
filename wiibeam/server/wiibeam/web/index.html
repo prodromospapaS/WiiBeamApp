@@ -117,11 +117,24 @@ function renderArchiveList(){
    pick.value=chosen[g.key]||"gamepad_cc";
    const meta=[g.region,g.game_id,g.size?size(g.size):"",g.genre].filter(Boolean).join(" · ");
    const thumb=g.game_id?el("img",{className:"thumb",src:"api/covers/"+encodeURIComponent(g.game_id),alt:"",loading:"lazy",onerror:e=>e.target.style.visibility="hidden"}):el("div",{className:"thumb"});
-   return el("div",{className:"row"},
+   const verCount=g.variants||1;
+   const verPill=verCount>1?el("button",{className:"plain",style:"padding:4px 8px;font-size:12px",onclick:async()=>{
+     const box=document.getElementById("vars_"+g.key);
+     if(box){box.remove();return}
+     const data=await api("archive/variants/"+encodeURIComponent(g.key));
+     const wrap=el("div",{id:"vars_"+g.key,style:"width:100%;padding:6px 0 2px 46px;display:flex;flex-direction:column;gap:4px"},
+       ...(data.variants||[]).map(v=>el("div",{style:"display:flex;gap:8px;align-items:center;font-size:13px"},
+         el("span",{className:"grow"},v.label+" · "+size(v.size)),
+         el("button",{disabled:!ready,style:"padding:4px 10px;font-size:12px",onclick:act(()=>api("jobs","POST",JSON.stringify({game:v.key,mode:pick.value})))},"Convert"))));
+     rowEl.append(wrap);
+   }},verCount+" versions"):null;
+   const rowEl=el("div",{className:"row"},
     thumb,
     el("div",{className:"grow"},g.title,el("div",{className:"dim"},meta)),
+    ...(verPill?[verPill]:[]),
     pick,
     el("button",{disabled:!ready,onclick:act(()=>api("jobs","POST",JSON.stringify({game:g.key,mode:pick.value})))},"Convert"));
+   return rowEl;
   });
  });
  const total=archData.total||0,from=total?archPage*PAGE_SIZE+1:0,to=Math.min(total,(archPage+1)*PAGE_SIZE);

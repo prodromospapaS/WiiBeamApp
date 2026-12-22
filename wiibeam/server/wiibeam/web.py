@@ -102,6 +102,14 @@ async def games(request):
     return tsv(*((d.key, d.game_id, d.size, d.title, d.genre, d.to_dict()["format"]) for d in found))
 
 
+async def game_variants(request):
+    key = request.match_info["key"]
+    variants = await asyncio.to_thread(request.app[JOBS].archive.variants, key)
+    if not variants:
+        return tsv()
+    return tsv(*((v["key"], v["size"], int(v["is_default"]), v["label"]) for v in variants))
+
+
 async def cover(request):
     game_id = request.match_info["id"]
     if not request.app[JOBS].download_artwork:
@@ -182,7 +190,7 @@ def console_app(store: Store, jobs: JobQueue) -> web.Application:
         web.get("/v1/hello", hello), web.post("/v1/pair", pair), web.get("/v1/status", status),
         web.post("/v1/keys", put_keys), web.post("/v1/base", base_begin),
         web.put("/v1/base/{name:.+}", base_file), web.post("/v1/base-finish", base_finish),
-        web.get("/v1/games", games), web.get("/v1/modes", modes),
+        web.get("/v1/games", games), web.get("/v1/games/{key}/variants", game_variants), web.get("/v1/modes", modes),
         web.get("/v1/covers/{id:[A-Z0-9]{6}}", cover),
         web.get("/v1/meta/{id:[A-Z0-9]{6}}", game_meta),
         web.get("/v1/stats", stats),
@@ -316,6 +324,12 @@ async def archive_games(request):
     return web.json_response(data)
 
 
+async def archive_variants(request):
+    key = request.match_info["key"]
+    variants = await asyncio.to_thread(request.app[JOBS].archive.variants, key)
+    return web.json_response({"variants": variants})
+
+
 async def archive_config(request):
     body = await request.json()
     store, jobs = request.app[STORE], request.app[JOBS]
@@ -439,7 +453,8 @@ def admin_app(store: Store, jobs: JobQueue, integration, allow: str | None = ING
         web.delete("/api/consoles/{id}", console_delete), web.post("/api/integration", install_integration),
         web.post("/api/base-import", base_import),
         web.post("/api/remote-library", set_remote_library),
-        web.get("/api/archive/games", archive_games), web.post("/api/archive/config", archive_config),
+        web.get("/api/archive/games", archive_games), web.get("/api/archive/variants/{key}", archive_variants),
+        web.post("/api/archive/config", archive_config),
         web.post("/api/archive/refresh", archive_refresh), web.post("/api/archive/login", archive_login),
         web.post("/api/archive/cookies", archive_cookies), web.post("/api/archive/logout", archive_logout),
         web.post("/api/archive/verify", archive_verify),

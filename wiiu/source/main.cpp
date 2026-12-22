@@ -13,7 +13,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.5.1";
+const std::string APP_VERSION = "0.5.2";
 const std::string SD = "fs:/vol/external01/";
 const std::string FOLDER = "wiibeam";
 const std::string COVERS_DIR = SD + FOLDER + "/covers";
@@ -517,11 +517,40 @@ ui::Result showLibrary() {
                 }
             } catch (...) {}
         }
+        std::vector<std::tuple<std::string, uint64_t, std::string>> variants;
+        if (game.key.rfind("a_", 0) == 0) {
+            try {
+                Rows vr = server.get("/games/" + encodePath(game.key) + "/variants");
+                for (auto &row : vr) {
+                    if (row.size() >= 4) {
+                        variants.emplace_back(row[0], strtoull(row[1].c_str(), nullptr, 10), row[3]);
+                    }
+                }
+            } catch (...) {}
+        }
+        int chosenVar = 0;
         const std::string favKey = game.id.empty() ? game.key : game.id;
         while (ui::running()) {
             bool isFav = libState.favorites.find(favKey) != libState.favorites.end();
             bool isInst = !game.id.empty() && libState.installed.find(game.id) != libState.installed.end();
-            ui::GamePageResult gr = ui::gamePage(game, names, start, isFav, isInst, sdFree, players, synopsis);
+            ui::Game displayGame = game;
+            std::string verLabel;
+            if (!variants.empty()) {
+                displayGame.key = std::get<0>(variants[chosenVar]);
+                displayGame.size = std::get<1>(variants[chosenVar]);
+                verLabel = std::get<2>(variants[chosenVar]);
+            }
+            ui::GamePageResult gr = ui::gamePage(displayGame, names, start, isFav, isInst, sdFree, players, synopsis,
+                                                 verLabel, (int) variants.size());
+            if (gr.versionToggled && variants.size() > 1) {
+                std::vector<ui::Choice> vChoices;
+                for (auto &v : variants) {
+                    vChoices.push_back({std::get<2>(v), mb(std::get<1>(v))});
+                }
+                int pick = ui::list("Choose version", vChoices, chosenVar).index;
+                if (pick >= 0) chosenVar = pick;
+                continue;
+            }
             if (gr.favoriteToggled) {
                 if (isFav) libState.favorites.erase(favKey);
                 else libState.favorites.insert(favKey);
@@ -533,7 +562,7 @@ ui::Result showLibrary() {
             try { saveSettings(); } catch (...) {}
             attempt(game.title, [&] {
                 Rows job = ask("Preparing", [&] {
-                    return server.post("/jobs", "{\"game\":" + jsonText(game.key) + ",\"mode\":" + jsonText(modes[gr.mode][0]) + "}");
+                    return server.post("/jobs", "{\"game\":" + jsonText(displayGame.key) + ",\"mode\":" + jsonText(modes[gr.mode][0]) + "}");
                 });
                 if (job.empty() || job[0].size() < JOB_COLUMNS) throw Error("The server sent an unexpected answer.");
                 watchJob(job[0]);

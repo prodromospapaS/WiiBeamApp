@@ -52,11 +52,13 @@ struct LibraryState { // remembered between visits
 struct GamePageResult {
     int mode = -1; // chosen mode, or -1 if backed out
     bool favoriteToggled = false;
+    bool versionToggled = false;
 };
 Result library(const std::vector<Game> &games, LibraryState &state);
 GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes, int start,
                         bool isFavorite, bool isInstalled, uint64_t sdFreeBytes,
-                        const std::string &players = "", const std::string &synopsis = "");
+                        const std::string &players = "", const std::string &synopsis = "",
+                        const std::string &versionLabel = "", int variantCount = 1);
 
 // Covers are fetched on their own thread. The source returns PNG data, or nothing if there is no cover.
 void setCoverSource(std::function<std::string(const std::string &gameId)> source);

@@ -619,3 +619,32 @@ def test_pause_resume_cleanup_and_stats(store):
     store.set_archive_settings(auto_delete_days=3)
     assert q.cleanup_expired() == 1
     assert q.stats()["ready_count"] == 0
+
+
+def test_archive_grouping_and_non_retail_filter(store):
+    assert archive.is_non_retail("Mario Kart Wii (USA) (Demo).zip")
+    assert archive.is_non_retail("Wii Fit (Europe) (Beta).zip")
+    assert archive.is_non_retail("Zelda (USA) (Proto).zip")
+    assert not archive.is_non_retail("Mario Kart Wii (USA) (En,Fr,Es) (Rev 1).zip")
+
+    cat = archive.ArchiveCatalog(store)
+    raw = [
+        {"item_id": "P1", "name": "Mario Kart Wii (USA) (En,Fr,Es).zip", "size": 2000},
+        {"item_id": "P1", "name": "Mario Kart Wii (USA) (En,Fr,Es) (Rev 1).zip", "size": 2100},
+        {"item_id": "P1", "name": "Mario Kart Wii (USA) (Demo).zip", "size": 500},
+        {"item_id": "P1", "name": "Mario Kart Wii (Europe) (En,Fr,De,Es,It).zip", "size": 2200},
+        {"item_id": "P1", "name": "Mario Kart Wii (Europe) (Fr) (Rev 1).zip", "size": 2200},
+    ]
+    primary, by_key, groups = cat._build_discs(raw)
+    # 2 regions stay separate; demo is skipped; USA picks Rev 1 as default; Europe keeps Rev 1 too
+    assert len(primary) == 2
+    assert len(by_key) == 4
+    usa = next(d for d in primary if d.region == "USA")
+    eu = next(d for d in primary if d.region == "Europe")
+    assert "Rev 1" in usa.version
+    assert len(groups[usa.key]) == 2
+    assert len(groups[eu.key]) == 2
+    cat._discs, cat._by_key, cat._groups = primary, by_key, groups
+    vs = cat.variants(usa.key)
+    assert len(vs) == 2 and vs[0]["is_default"] and "Recommended" in vs[0]["label"]
+    assert not vs[1]["is_default"]

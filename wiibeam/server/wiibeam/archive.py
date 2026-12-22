@@ -367,6 +367,45 @@ def _fetch_item_files(item_id: str, sess: requests.Session,
     return entries
 
 
+NON_RETAIL_RE = re.compile(
+    r"\((?:[^)]*\b)?(?:demo|kiosk|beta|proto|prototype|sample|promo|preview|"
+    r"trade\s+demo|not\s+for\s+resale|test\s+program|debug|alpha|prerelease|pre-release)\b[^)]*\)",
+    re.IGNORECASE,
+)
+REISSUE_RE = re.compile(
+    r"\b(?:selects|essentials|player'?s?\s+choice|bundle|re-?release|special\s+edition|limited\s+edition)\b",
+    re.IGNORECASE,
+)
+REV_RE = re.compile(r"\brev\s*(\d+)\b", re.IGNORECASE)
+
+
+def is_non_retail(name: str) -> bool:
+    """True for demos, betas, prototypes, kiosks, samples, promos, and other non-retail dumps."""
+    return bool(NON_RETAIL_RE.search(name))
+
+
+def _version_rank(d: ArchiveDisc) -> tuple:
+    """Higher tuple = better default release (latest revision, English, clean retail, more languages)."""
+    rm = REV_RE.search(d.version or d.name)
+    rev = int(rm.group(1)) if rm else 0
+    langs = [p.strip().lower() for p in d.languages.split(",") if p.strip()]
+    has_en = 1 if ("en" in langs or d.region.lower() in ("usa", "australia", "uk")) else 0
+    clean_retail = 0 if REISSUE_RE.search(d.version or d.name) else 1
+    return (rev, has_en, clean_retail, len(langs), d.size)
+
+
+def variant_label(d: ArchiveDisc, is_default: bool = False) -> str:
+    bits = []
+    if d.version:
+        bits.append(d.version)
+    if d.languages:
+        bits.append(d.languages)
+    base = " · ".join(bits) if bits else "Standard release"
+    if is_default:
+        return f"{base} (Recommended)"
+    return base
+
+
 class ArchiveCatalog:
     """Thread-safe, disk-cached Archive.org Redump catalog with background refresh."""
 
@@ -383,6 +422,7 @@ class ArchiveCatalog:
         self._lock = threading.Lock()
         self._discs: list[ArchiveDisc] = []
         self._by_key: dict[str, ArchiveDisc] = {}
+        self._groups: dict[str, list[ArchiveDisc]] = {}
         self._cached_items: list[str] = []
         self._updated: int = 0
         self._loading: bool = False
@@ -391,16 +431,34 @@ class ArchiveCatalog:
         self._refresh_done.set()
         self._load_disk_cache()
 
-    def _build_discs(self, raw_entries: list[dict]) -> list[ArchiveDisc]:
+    def _build_discs(self, raw_entries: list[dict]) -> tuple[list[ArchiveDisc], dict[str, ArchiveDisc], dict[str, list[ArchiveDisc]]]:
         index = _get_title_index()
         genres = discs._genres()
-        built = [
-            _make_disc(e["item_id"], e["name"], int(e.get("size") or 0), e.get("md5", ""), index, genres)
-            for e in raw_entries
-            if e.get("item_id") and e.get("name")
-        ]
-        built.sort(key=lambda d: (d.clean_title.lower(), d.region.lower(), d.name.lower()))
-        return built
+        all_retail: list[ArchiveDisc] = []
+        for e in raw_entries:
+            item_id, name = e.get("item_id"), e.get("name")
+            if not item_id or not name or is_non_retail(name):
+                continue
+            all_retail.append(
+                _make_disc(item_id, name, int(e.get("size") or 0), e.get("md5", ""), index, genres)
+            )
+        # Group within the SAME region only (different regions stay separate entries).
+        buckets: dict[tuple[str, str], list[ArchiveDisc]] = {}
+        for d in all_retail:
+            gkey = (d.region.lower(), d.game_id.upper() if d.game_id else _norm(d.clean_title))
+            buckets.setdefault(gkey, []).append(d)
+
+        by_key = {d.key: d for d in all_retail}
+        groups: dict[str, list[ArchiveDisc]] = {}
+        primary: list[ArchiveDisc] = []
+        for bucket in buckets.values():
+            bucket.sort(key=_version_rank, reverse=True)
+            primary.append(bucket[0])
+            for d in bucket:
+                groups[d.key] = bucket
+
+        primary.sort(key=lambda d: (d.clean_title.lower(), d.region.lower(), d.name.lower()))
+        return primary, by_key, groups
 
     def _load_disk_cache(self) -> bool:
         if not self.cache_path.exists():
@@ -411,10 +469,11 @@ class ArchiveCatalog:
             entries = raw.get("entries") or []
             if not entries:
                 return False
-            built = self._build_discs(entries)
+            primary, by_key, groups = self._build_discs(entries)
             with self._lock:
-                self._discs = built
-                self._by_key = {d.key: d for d in built}
+                self._discs = primary
+                self._by_key = by_key
+                self._groups = groups
                 self._cached_items = list(items)
                 self._updated = int(self.cache_path.stat().st_mtime)
             return True
@@ -479,7 +538,7 @@ class ArchiveCatalog:
                     self._error = err_msg
                 raise ArchiveError(err_msg)
 
-            built = self._build_discs(all_raw)
+            primary, by_key, groups = self._build_discs(all_raw)
             try:
                 tmp = self.cache_path.with_suffix(".tmp")
                 tmp.write_text(json.dumps({"items": items, "entries": all_raw}), encoding="utf-8")
@@ -488,12 +547,13 @@ class ArchiveCatalog:
                 log.warning("Could not write Archive.org catalog cache: %s", e)
 
             with self._lock:
-                self._discs = built
-                self._by_key = {d.key: d for d in built}
+                self._discs = primary
+                self._by_key = by_key
+                self._groups = groups
                 self._cached_items = items
                 self._updated = int(time.time())
                 self._error = ("Some collections failed: " + "; ".join(errors[:2])) if errors else ""
-            return built
+            return primary
         finally:
             with self._lock:
                 self._loading = False
@@ -553,6 +613,21 @@ class ArchiveCatalog:
         with self._lock:
             return self._by_key.get(key)
 
+    def variants(self, key: str) -> list[dict]:
+        with self._lock:
+            group = self._groups.get(key)
+            if not group:
+                d = self._by_key.get(key)
+                group = [d] if d else []
+        return [
+            {
+                **d.to_dict(),
+                "label": variant_label(d, is_default=(i == 0)),
+                "is_default": i == 0,
+            }
+            for i, d in enumerate(group)
+        ]
+
     def available_regions(self) -> list[str]:
         with self._lock:
             seen = {d.region for d in self._discs if d.region}
@@ -590,11 +665,16 @@ class ArchiveCatalog:
                     continue
             filtered.append(d)
         page = filtered[offset:offset + limit]
+        with self._lock:
+            items_out = [
+                {**d.to_dict(), "variants": len(self._groups.get(d.key) or [d])}
+                for d in page
+            ]
         return {
             "total": len(filtered),
             "regions": self.available_regions(),
             "genres": self.available_genres(),
-            "items": [d.to_dict() for d in page],
+            "items": items_out,
         }
 
     def status(self) -> dict:

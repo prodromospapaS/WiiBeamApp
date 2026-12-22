@@ -1246,7 +1246,8 @@ static void drawPill(int x, int y, const std::string &labelText, SDL_Color bg, S
 
 GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes, int start,
                         bool isFavorite, bool isInstalled, uint64_t sdFreeBytes,
-                        const std::string &players, const std::string &synopsis) {
+                        const std::string &players, const std::string &synopsis,
+                        const std::string &versionLabel, int variantCount) {
     Screen s;
     int mode = std::clamp(start, 0, std::max(0, (int) modes.size() - 1));
     s.focus = 100;
@@ -1336,6 +1337,10 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
             text("Ready to download and install to your Wii U Menu.", infoCard.x + 28, iy, NORMAL, DIM, Left,
                  infoCard.w - 56, true);
         }
+        if (variantCount > 1 && !versionLabel.empty()) {
+            std::string vTxt = "Version: " + versionLabel + "  (" + std::to_string(variantCount) + " available)";
+            middle(vTxt, infoCard.x + 28, infoCard.y + infoCard.h - 24, SMALL, ACCENT, Left, infoCard.w - 56);
+        }
         SDL_RenderSetClipRect(renderer, nullptr);
 
         // Right bottom card: Compact 2-column GamePad mode picker + action buttons
@@ -1357,18 +1362,35 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
             middle(modes[i], r.x + 44, r.y + rowH / 2, SMALL, mode == i ? TEXT : DIM, Left, r.w - 56);
         }
 
-        SDL_Rect favBtn{ctrlCard.x + 28, ctrlCard.y + ctrlCard.h - 74, 210, 56};
-        SDL_Rect goBtn{ctrlCard.x + 254, ctrlCard.y + ctrlCard.h - 74, ctrlCard.w - 282, 56};
-        bool favHit = s.button(99, favBtn, isFavorite ? "Favorited" : "Favorite", false, NORMAL) || s.pressed(X);
-        bool go = s.button(100, goBtn, "Prepare and install", true, LARGE) || s.pressed(PLUS);
-        s.hints({{PLUS, "+", "Install"}, {X, "X", isFavorite ? "Unfavorite" : "Favorite"}, {A, "A", "Select"}, {B, "B", "Back"}});
-        bool back = s.pressed(B);
-        s.end();
-        if (favHit) return {-1, true};
-        if (back) return {-1, false};
-        if (go) return {mode, false};
+        bool verHit = false;
+        if (variantCount > 1) {
+            SDL_Rect verBtn{ctrlCard.x + 28, ctrlCard.y + ctrlCard.h - 74, 175, 56};
+            SDL_Rect favBtn{ctrlCard.x + 215, ctrlCard.y + ctrlCard.h - 74, 175, 56};
+            SDL_Rect goBtn{ctrlCard.x + 402, ctrlCard.y + ctrlCard.h - 74, ctrlCard.w - 430, 56};
+            verHit = s.button(98, verBtn, "Versions (" + std::to_string(variantCount) + ")", false, SMALL) || s.pressed(Y);
+            bool favHit = s.button(99, favBtn, isFavorite ? "Favorited" : "Favorite", false, SMALL) || s.pressed(X);
+            bool go = s.button(100, goBtn, "Prepare and install", true, NORMAL) || s.pressed(PLUS);
+            s.hints({{PLUS, "+", "Install"}, {Y, "Y", "Version"}, {X, "X", isFavorite ? "Unfavorite" : "Favorite"}, {A, "A", "Select"}, {B, "B", "Back"}});
+            bool back = s.pressed(B);
+            s.end();
+            if (verHit) return {-1, false, true};
+            if (favHit) return {-1, true, false};
+            if (back) return {-1, false, false};
+            if (go) return {mode, false, false};
+        } else {
+            SDL_Rect favBtn{ctrlCard.x + 28, ctrlCard.y + ctrlCard.h - 74, 210, 56};
+            SDL_Rect goBtn{ctrlCard.x + 254, ctrlCard.y + ctrlCard.h - 74, ctrlCard.w - 282, 56};
+            bool favHit = s.button(99, favBtn, isFavorite ? "Favorited" : "Favorite", false, NORMAL) || s.pressed(X);
+            bool go = s.button(100, goBtn, "Prepare and install", true, LARGE) || s.pressed(PLUS);
+            s.hints({{PLUS, "+", "Install"}, {X, "X", isFavorite ? "Unfavorite" : "Favorite"}, {A, "A", "Select"}, {B, "B", "Back"}});
+            bool back = s.pressed(B);
+            s.end();
+            if (favHit) return {-1, true, false};
+            if (back) return {-1, false, false};
+            if (go) return {mode, false, false};
+        }
     }
-    return {-1, false};
+    return {-1, false, false};
 }
 
 void drawStepBar(int cx, int y, int width, int activeStep) {
