@@ -564,6 +564,8 @@ struct {
     std::atomic<bool> cancel{false}, finished{false};
     std::exception_ptr error;
     const std::function<void()> *action = nullptr;
+    bool *shutdownFlag = nullptr;
+    std::function<void()> onShutdownChange;
 } job;
 
 int runJob(void *) {
@@ -1429,6 +1431,19 @@ void report(const std::string &text, uint64_t done, uint64_t total, int step) {
 
 bool cancelled() { return job.cancel; }
 
+void setShutdownToggle(bool *flag, std::function<void()> onChange) {
+    job.shutdownFlag = flag;
+    job.onShutdownChange = std::move(onChange);
+}
+
+static void setGamepadScreen(bool on) {
+#ifdef __WIIU__
+    VPADSetLcdMode(VPAD_CHAN_0, on ? VPAD_LCD_ON : VPAD_LCD_OFF);
+#else
+    (void) on;
+#endif
+}
+
 void work(const std::string &title, const std::function<void()> &action, const std::string &stopLabel, const std::string &coverId) {
     job.cancel = !alive;
     job.finished = false;
@@ -1438,6 +1453,7 @@ void work(const std::string &title, const std::function<void()> &action, const s
     SDL_Thread *thread = SDL_CreateThreadWithStackSize(runJob, "work", 512 * 1024, nullptr);
     if (!thread) throw std::runtime_error("The console is out of memory.");
     const Uint32 began = SDL_GetTicks();
+    bool screenOff = false;
     Screen s;
     while (!job.finished) {
         // Quick requests finish without a progress screen flashing up.
@@ -1448,6 +1464,15 @@ void work(const std::string &title, const std::function<void()> &action, const s
         if (!s.begin()) {
             job.cancel = true;
             break;
+        }
+        if (screenOff) {
+            // Wake the GamePad LCD on any button press or tap (consume the wake input).
+            if (in.pressed || in.tap) {
+                screenOff = false;
+                setGamepadScreen(true);
+            }
+            s.end();
+            continue;
         }
         SDL_LockMutex(job.lock);
         std::string body = job.text;
@@ -1479,15 +1504,32 @@ void work(const std::string &title, const std::function<void()> &action, const s
         if (job.cancel) {
             middle("One moment...", x, 590, NORMAL, TEXT, Center);
             s.hints({});
-        } else if (!stopLabel.empty()) {
-            s.hints({{B, "B", stopLabel}});
-            if (s.pressed(B)) job.cancel = true;
         } else {
-            middle("Do not turn off the console.", x, 590, NORMAL, TEXT, Center);
-            s.hints({});
+            std::vector<Hint> hints;
+            if (activeStep >= 0 && job.shutdownFlag) {
+                bool on = *job.shutdownFlag;
+                hints.push_back({X, "X", on ? "Auto-off: On" : "Auto-off: Off"});
+                hints.push_back({Y, "Y", "Screen off"});
+                if (s.pressed(X)) {
+                    *job.shutdownFlag = !on;
+                    if (job.onShutdownChange) job.onShutdownChange();
+                }
+                if (s.pressed(Y)) {
+                    screenOff = true;
+                    setGamepadScreen(false);
+                }
+            }
+            if (!stopLabel.empty()) {
+                hints.push_back({B, "B", stopLabel});
+                if (s.pressed(B)) job.cancel = true;
+            } else {
+                middle("Do not turn off the console.", x, 590, NORMAL, TEXT, Center);
+            }
+            s.hints(hints);
         }
         s.end();
     }
+    if (screenOff) setGamepadScreen(true);
     SDL_WaitThread(thread, nullptr);
     if (job.error) std::rethrow_exception(job.error);
 }

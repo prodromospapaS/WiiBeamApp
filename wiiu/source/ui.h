@@ -70,5 +70,7 @@ void stopCovers(); // before the network is shut down
 void work(const std::string &title, const std::function<void()> &action, const std::string &stopLabel = "Stop",
           const std::string &coverId = "");
 void report(const std::string &text, uint64_t done = 0, uint64_t total = 0, int step = -1); // called from inside work
-bool cancelled();                                                           // called from inside work
+bool cancelled();                                                                          // called from inside work
+// Optional hook so the downloading window can toggle "Turn off when done" right in place.
+void setShutdownToggle(bool *flag, std::function<void()> onChange = nullptr);
 } // namespace ui

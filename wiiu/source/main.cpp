@@ -13,7 +13,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.5.2";
+const std::string APP_VERSION = "0.5.3";
 const std::string SD = "fs:/vol/external01/";
 const std::string FOLDER = "wiibeam";
 const std::string COVERS_DIR = SD + FOLDER + "/covers";
@@ -738,6 +738,11 @@ int main() {
 #endif
     if (attempt("WiiBeam", [] { Server::init(); })) {
         console::init();
+        ui::setShutdownToggle(&shutdownWhenDone, [] {
+            try {
+                saveSettings();
+            } catch (...) {}
+        });
         bool ready = loadSettings() && finishSetup();
         while (ui::running() && !ready) {
             if (server.token.empty()) {
