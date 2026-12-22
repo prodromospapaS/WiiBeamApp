@@ -446,10 +446,10 @@ class ArchiveCatalog:
             all_retail.append(
                 _make_disc(item_id, name, int(e.get("size") or 0), e.get("md5", ""), index, genres)
             )
-        # Group within the SAME region only (different regions stay separate entries).
-        buckets: dict[tuple[str, str], list[ArchiveDisc]] = {}
+        # Group under the same GameTDB game ID (latest revision first); fall back to (region, title) when unknown.
+        buckets: dict[str, list[ArchiveDisc]] = {}
         for d in all_retail:
-            gkey = (d.region.lower(), d.game_id.upper() if d.game_id else _norm(d.clean_title))
+            gkey = d.game_id.upper() if d.game_id else f"{d.region.lower()}:{_norm(d.clean_title)}"
             buckets.setdefault(gkey, []).append(d)
 
         by_key = {d.key: d for d in all_retail}

@@ -652,6 +652,14 @@ def test_archive_grouping_and_non_retail_filter(store):
     _, all_inc, _ = cat._build_discs(raw, hide_non_retail=False)
     assert len(all_inc) == 5
 
+    # Country-tagged discs sharing the same GameTDB game_id collapse into one group, latest revision first
+    raw_same_id = [
+        {"item_id": "P1", "name": "Mario Kart Wii (Europe) (En,Fr,De,Es,It).zip", "size": 2200},
+        {"item_id": "P1", "name": "Mario Kart Wii (Germany) (En,Fr,De,Es,It) (Rev 1).zip", "size": 2200},
+    ]
+    p2, _, g2 = cat._build_discs(raw_same_id)
+    assert len(p2) == 1 and "Rev 1" in p2[0].version and len(g2[p2[0].key]) == 2
+
 
 def test_firmware_already_patched_and_base_zip(store, tmp_path):
     import zipfile
