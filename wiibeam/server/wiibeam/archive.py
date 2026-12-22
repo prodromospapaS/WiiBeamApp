@@ -833,9 +833,9 @@ def _download_zip_parallel(
                                     sp = _fmt_speed(speed[0])
                                     pct = min(100, done_bytes * 100 // total)
                                     label = (
-                                        f"Downloading from Archive.org ({pct}%"
-                                        + (f", {sp}" if sp else "")
-                                        + f", {len(segments)}x)"
+                                        f"Downloading ({pct}%"
+                                        + (f" · {sp}" if sp else "")
+                                        + ")"
                                     )
                                     progress(label, 0.20 * min(done_bytes, total) / total)
                                 if now - last_save[0] >= 2.0:
@@ -956,10 +956,10 @@ def _download_zip(
                 sp = _fmt_speed(speed)
                 if total:
                     pct = min(100, done * 100 // total)
-                    label = f"Downloading from Archive.org ({pct}%" + (f", {sp}" if sp else "") + ")"
+                    label = f"Downloading ({pct}%" + (f" · {sp}" if sp else "") + ")"
                     progress(label, 0.20 * min(done, total) / total)
                 else:
-                    label = f"Downloading from Archive.org ({done // (1024 * 1024)} MB" + (f", {sp}" if sp else "") + ")"
+                    label = f"Downloading ({done // (1024 * 1024)} MB" + (f" · {sp}" if sp else "") + ")"
                     progress(label, 0.05)
 
     if total and part_path.stat().st_size < total:

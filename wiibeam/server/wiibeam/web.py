@@ -109,7 +109,7 @@ async def cover(request):
     path = await asyncio.to_thread(artwork.cover, game_id, request.app[STORE].data / "covers")
     if not path:
         raise web.HTTPNotFound
-    return web.FileResponse(path)
+    return web.FileResponse(path, headers={"Cache-Control": "public, max-age=604800"})
 
 
 async def modes(_):

@@ -228,7 +228,8 @@ std::map<std::string, Cover> covers; // guarded by coverLock, except textures, w
 std::list<std::string> coverQueue;
 SDL_mutex *coverLock;
 SDL_cond *coverSignal;
-SDL_Thread *coverThread;
+constexpr int COVER_THREADS = 3;
+SDL_Thread *coverThreads[COVER_THREADS]{};
 std::atomic<bool> coverStop{false};
 std::function<std::string(const std::string &)> coverSource;
 
@@ -309,7 +310,7 @@ void trimCaches() {
         }
     }
     SDL_LockMutex(coverLock);
-    if (covers.size() > 72) {
+    if (covers.size() > 96) {
         for (auto it = covers.begin(); it != covers.end();) {
             if (it->second.state == Cover::Loaded && frame - it->second.used > 120) {
                 if (it->second.texture) SDL_DestroyTexture(it->second.texture);
@@ -615,17 +616,27 @@ void init() {
     job.lock = SDL_CreateMutex();
     coverLock = SDL_CreateMutex();
     coverSignal = SDL_CreateCond();
-    coverThread = SDL_CreateThreadWithStackSize(loadCovers, "covers", 256 * 1024, nullptr);
+    coverStop = false;
+    for (int i = 0; i < COVER_THREADS; i++) {
+        coverThreads[i] = SDL_CreateThreadWithStackSize(loadCovers, "covers", 256 * 1024, nullptr);
+    }
 }
 
 void stopCovers() {
-    if (!coverThread) return;
+    bool any = false;
+    for (auto *t : coverThreads)
+        if (t) any = true;
+    if (!any) return;
     SDL_LockMutex(coverLock);
     coverStop = true;
-    SDL_CondSignal(coverSignal);
+    SDL_CondBroadcast(coverSignal);
     SDL_UnlockMutex(coverLock);
-    SDL_WaitThread(coverThread, nullptr);
-    coverThread = nullptr;
+    for (auto *&t : coverThreads) {
+        if (t) {
+            SDL_WaitThread(t, nullptr);
+            t = nullptr;
+        }
+    }
 }
 
 void shutdown() {
@@ -1218,36 +1229,92 @@ Result library(const std::vector<Game> &games, LibraryState &state) {
     return {};
 }
 
+static void drawPill(int x, int y, const std::string &labelText, SDL_Color bg, SDL_Color fg, int &outW) {
+    int tw = textWidth(labelText, SMALL);
+    SDL_Rect r{x, y, tw + 24, 34};
+    fill(r, bg, 17);
+    middle(labelText, r.x + r.w / 2, r.y + r.h / 2, SMALL, fg, Center);
+    outW = r.w;
+}
+
 int gamePage(const Game &game, const std::vector<std::string> &modes, int start) {
     Screen s;
     int mode = std::clamp(start, 0, std::max(0, (int) modes.size() - 1));
     s.focus = 100;
-    std::string meta = game.id;
-    if (std::string reg = regionName(game.id); !reg.empty()) meta += " · " + reg;
+
+    std::vector<std::string> badges;
+    if (std::string reg = regionName(game.id); !reg.empty()) badges.push_back(reg);
+    if (!game.id.empty()) badges.push_back(game.id);
     if (!game.format.empty()) {
-        std::string fmt = game.format;
-        for (char &c : fmt) c = (char) SDL_toupper(c);
-        meta += " · " + fmt;
+        std::string fmt = lower(game.format);
+        if (fmt != "zip") {
+            for (char &c : fmt) c = (char) SDL_toupper(c);
+            badges.push_back(fmt);
+        }
     }
-    meta += " · " + sizeText(game.size);
+    if (game.size > 0) badges.push_back(sizeText(game.size));
+
     while (s.begin()) {
         s.title(game.title);
-        drawCover(game.id, game.title, {64, 128, 300, 420}, LARGE);
-        middle(meta, 214, 578, SMALL, DIM, Center, 360);
-        middle(game.genre, 214, 612, SMALL, DIM, Center, 360);
 
-        text("How should the GamePad work?", 430, 116, LARGE);
-        const int row = 54, gap = 8;
-        for (int i = 0; i < (int) modes.size(); i++) {
-            SDL_Rect r{430, 170 + i * (row + gap), 780, row};
-            if (s.item(i, r)) mode = i;
-            if (s.focus == i) fill(grow(r, 5), TEXT, 19);
-            fill(r, mode == i ? RAISED : PANEL, 14);
-            fill({r.x + 20, r.y + 15, 24, 24}, mode == i ? ACCENT : DIM, 12);
-            fill({r.x + 24, r.y + 19, 16, 16}, mode == i ? ACCENT : PANEL, 8);
-            middle(modes[i], r.x + 64, r.y + row / 2, NORMAL, TEXT, Left, r.w - 84);
+        // Left info card: cover + pill badges + genre
+        SDL_Rect card{44, 112, 348, 524};
+        fill(card, PANEL, 20);
+        SDL_Rect coverRect{card.x + (card.w - 246) / 2, card.y + 22, 246, 344};
+        fill(grow(coverRect, 4), RAISED, 12);
+        drawCover(game.id, game.title, coverRect, LARGE);
+
+        // Centered metadata pills (wraps cleanly onto 2 rows)
+        int py = coverRect.y + coverRect.h + 18;
+        int rowX = card.x + 20, maxRowW = card.w - 40;
+        std::vector<std::vector<std::string>> rows;
+        int curW = 0;
+        for (const auto &b : badges) {
+            int pw = textWidth(b, SMALL) + 24;
+            if (!rows.empty() && curW + 8 + pw <= maxRowW) {
+                rows.back().push_back(b);
+                curW += 8 + pw;
+            } else {
+                rows.push_back({b});
+                curW = pw;
+            }
         }
-        bool go = s.button(100, {430, 182 + 6 * (row + gap), 780, 74}, "Prepare and install", true, LARGE) || s.pressed(PLUS);
+        for (const auto &rlist : rows) {
+            int totalW = 0;
+            for (size_t i = 0; i < rlist.size(); i++)
+                totalW += textWidth(rlist[i], SMALL) + 24 + (i ? 8 : 0);
+            int px = rowX + (maxRowW - totalW) / 2;
+            for (const auto &b : rlist) {
+                int w = 0;
+                drawPill(px, py, b, RAISED, b == regionName(game.id) ? ACCENT : TEXT, w);
+                px += w + 8;
+            }
+            py += 42;
+        }
+        if (!game.genre.empty()) {
+            middle(game.genre, card.x + card.w / 2, std::min(py + 16, card.y + card.h - 24), SMALL, DIM, Center,
+                   card.w - 32);
+        }
+
+        // Right card: controller mode picker + primary action button
+        SDL_Rect rightCard{418, 112, 818, 524};
+        fill(rightCard, PANEL, 20);
+        text("How should the GamePad work?", rightCard.x + 30, rightCard.y + 22, LARGE);
+        fill({rightCard.x + 30, rightCard.y + 68, rightCard.w - 60, 2}, RAISED);
+
+        const int rowH = 52, gap = 8;
+        for (int i = 0; i < (int) modes.size(); i++) {
+            SDL_Rect r{rightCard.x + 30, rightCard.y + 84 + i * (rowH + gap), rightCard.w - 60, rowH};
+            if (s.item(i, r)) mode = i;
+            if (s.focus == i) fill(grow(r, 4), ACCENT, 16);
+            fill(r, mode == i ? RAISED : BAR, 12);
+            fill({r.x + 18, r.y + 14, 24, 24}, mode == i ? ACCENT : DIM, 12);
+            fill({r.x + 22, r.y + 18, 16, 16}, mode == i ? ACCENT : BAR, 8);
+            middle(modes[i], r.x + 56, r.y + rowH / 2, NORMAL, mode == i ? TEXT : DIM, Left, r.w - 72);
+        }
+
+        SDL_Rect goBtn{rightCard.x + 30, rightCard.y + rightCard.h - 86, rightCard.w - 60, 64};
+        bool go = s.button(100, goBtn, "Prepare and install", true, LARGE) || s.pressed(PLUS);
         s.hints({{PLUS, "+", "Prepare and install"}, {A, "A", "Select"}, {B, "B", "Back"}});
         bool back = s.pressed(B);
         s.end();
