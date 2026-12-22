@@ -20,7 +20,8 @@ std::string certificates;
 std::vector<CURL *> idle;
 std::mutex idleLock;
 constexpr size_t MAX_REPLY = 2 * 1024 * 1024;
-constexpr size_t FILE_BUFFER = 1024 * 1024;
+constexpr size_t FILE_BUFFER = 2 * 1024 * 1024;
+constexpr size_t WRITE_BLOCK = 2 * 1024 * 1024;
 
 struct File {
     FILE *f = nullptr;
@@ -68,7 +69,7 @@ struct Request {
         curl_easy_setopt(c, CURLOPT_TCP_NODELAY, 1L);
         curl_easy_setopt(c, CURLOPT_SOCKOPTFUNCTION,
                          +[](void *, curl_socket_t fd, curlsocktype) -> int {
-                             int rcv = 256 * 1024;
+                             int rcv = 512 * 1024;
                              setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof(rcv));
                              return CURL_SOCKOPT_OK;
                          });
@@ -154,9 +155,111 @@ struct Hash {
     }
 };
 
-struct Sink {
+struct AsyncWriter {
     File *file;
     Hash *hash;
+    std::unique_ptr<char[]> bufs[2];
+    size_t lens[2]{0, 0};
+    int fillIdx = 0;
+    int pendingIdx = -1;
+    bool stop = false;
+    bool diskError = false;
+    SDL_mutex *lock;
+    SDL_cond *cond;
+    SDL_Thread *thread;
+
+    AsyncWriter(File *f, Hash *h) : file(f), hash(h) {
+        bufs[0].reset(new char[WRITE_BLOCK]);
+        bufs[1].reset(new char[WRITE_BLOCK]);
+        lock = SDL_CreateMutex();
+        cond = SDL_CreateCond();
+        thread = SDL_CreateThreadWithStackSize(run, "sdwriter", 256 * 1024, this);
+    }
+
+    static int run(void *arg) {
+        auto *w = static_cast<AsyncWriter *>(arg);
+        SDL_LockMutex(w->lock);
+        while (true) {
+            while (w->pendingIdx < 0 && !w->stop) {
+                SDL_CondWait(w->cond, w->lock);
+            }
+            if (w->pendingIdx < 0 && w->stop) break;
+            int idx = w->pendingIdx;
+            size_t len = w->lens[idx];
+            SDL_UnlockMutex(w->lock);
+
+            bool ok = true;
+            if (!w->diskError && len > 0) {
+                if (fwrite(w->bufs[idx].get(), 1, len, w->file->f) != len) {
+                    ok = false;
+                } else {
+                    w->hash->add(w->bufs[idx].get(), len);
+                }
+            }
+
+            SDL_LockMutex(w->lock);
+            if (!ok) w->diskError = true;
+            w->lens[idx] = 0;
+            w->pendingIdx = -1;
+            SDL_CondSignal(w->cond);
+        }
+        SDL_UnlockMutex(w->lock);
+        return 0;
+    }
+
+    bool submitCurrent() {
+        if (lens[fillIdx] == 0) return !diskError;
+        SDL_LockMutex(lock);
+        while (pendingIdx >= 0 && !diskError) {
+            SDL_CondWait(cond, lock);
+        }
+        bool err = diskError;
+        if (!err) {
+            pendingIdx = fillIdx;
+            fillIdx ^= 1;
+            SDL_CondSignal(cond);
+        }
+        SDL_UnlockMutex(lock);
+        return !err;
+    }
+
+    bool append(const char *p, size_t n) {
+        while (n > 0) {
+            size_t space = WRITE_BLOCK - lens[fillIdx];
+            size_t take = n < space ? n : space;
+            memcpy(bufs[fillIdx].get() + lens[fillIdx], p, take);
+            lens[fillIdx] += take;
+            p += take;
+            n -= take;
+            if (lens[fillIdx] == WRITE_BLOCK) {
+                if (!submitCurrent()) return false;
+            }
+        }
+        return !diskError;
+    }
+
+    bool finish() {
+        bool ok = submitCurrent();
+        SDL_LockMutex(lock);
+        stop = true;
+        SDL_CondSignal(cond);
+        SDL_UnlockMutex(lock);
+        if (thread) {
+            SDL_WaitThread(thread, nullptr);
+            thread = nullptr;
+        }
+        return ok && !diskError;
+    }
+
+    ~AsyncWriter() {
+        if (thread) finish();
+        if (cond) SDL_DestroyCond(cond);
+        if (lock) SDL_DestroyMutex(lock);
+    }
+};
+
+struct Sink {
+    AsyncWriter *writer;
     CURL *c;
     uint64_t written, limit;
     bool resumed;
@@ -307,8 +410,9 @@ void Server::download(const std::string &path, const std::string &file, uint64_t
         std::string problem;
         if (have < size) {
             File f(file, have ? "ab" : "wb");
+            AsyncWriter writer(&f, &hash);
             Request r(url + path, token);
-            Sink sink{&f, &hash, r.c, have, size, have > 0};
+            Sink sink{&writer, r.c, have, size, have > 0};
             r.tick = &tick;
             r.base = have;
             r.total = size;
@@ -324,11 +428,10 @@ void Server::download(const std::string &path, const std::string &file, uint64_t
                     return n;
                 }
                 if (s->written + n > s->limit) return 0;
-                if (fwrite(p, 1, n, s->file->f) != n) {
+                if (!s->writer->append(p, n)) {
                     s->diskError = true;
                     return 0;
                 }
-                s->hash->add(p, n);
                 s->written += n;
                 return n;
             });
@@ -337,12 +440,14 @@ void Server::download(const std::string &path, const std::string &file, uint64_t
                 if (status >= 400) check(status, sink.error);
                 if (status != (have ? 206 : 200)) throw Error("The server sent an unexpected answer.");
             } catch (const Unpaired &) {
+                writer.finish();
                 throw;
             } catch (const Error &e) {
                 problem = e.what();
             }
+            bool flushed = writer.finish();
             bool closed = f.close();
-            if (sink.diskError || !closed) throw Error("The SD card is full or cannot be written.");
+            if (sink.diskError || !flushed || !closed) throw Error("The SD card is full or cannot be written.");
             if (problem.empty() && sink.written != size) problem = "The download ended early.";
             if (sink.written > have) attempt = 0; // it is moving, so keep going
         }
