@@ -5,7 +5,7 @@
 Turn dumps of your own Wii discs into Wii U channels. Home Assistant does the conversion, and an app on the
 Wii U downloads, installs, and cleans up the result. The two can be on different networks.
 
-**[Download the latest Wii U app (`wiibeam.zip` / `wiibeam.wuhb`)](https://github.com/prodromospapaS/WiiBeamApp/releases/latest)**
+**[Download the latest Wii U app (`wiibeam.zip` / `wiibeam.wuhb`)](https://github.com/prodromospapaS/WiiBeamAppHAOS/releases/latest)**
 
 > Extract `wiibeam.zip` and copy the `wiibeam` folder straight into `wiiu/apps/` on your SD card.
 
@@ -23,7 +23,7 @@ WiiBeam does not include games, base titles or console keys.
 
 1. Open **Settings > Apps** (called *Add-ons* in older versions) and go to the store.
 2. Open the menu in the top right, choose **Repositories**, and add
-   `https://github.com/prodromospapaS/WiiBeamApp`
+   `https://github.com/prodromospapaS/WiiBeamAppHAOS`
 3. Install **WiiBeam** and start it. The first install builds the app on your machine and can take several minutes.
 4. Open WiiBeam from the sidebar and press **Install integration**, then **restart Home Assistant** (*Developer Tools → Restart*).
 5. Go to **Settings > Devices & services** and accept **WiiBeam** under **Discovered**. If it is not listed, click **+ Add integration**, search for **WiiBeam**, enter the add-on's hostname (shown on its Info page), and port `8098`. *(The Wii U app will say "WiiBeam was not found at this address" until this integration is added.)*
