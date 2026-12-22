@@ -12,7 +12,7 @@ import time
 import urllib.request
 from dataclasses import asdict, dataclass, field
 
-from . import archive, convert, discs, remote
+from . import archive, convert, discs, firmware, remote
 from .firmware import MODES
 from .store import Store, StoreError, read_json, write_json
 
@@ -233,6 +233,18 @@ class JobQueue:
                 disc = self._find_disc(job.disc, wait_archive=True)
                 if not disc:
                     raise convert.ConvertError("The disc dump is no longer in the library.")
+                if self.builder is convert.build_package and isinstance(disc, (archive.ArchiveDisc, remote.RemoteDisc)):
+                    if not self.store.keys() or not self.store.base_ready():
+                        raise convert.ConvertError(
+                            "Finish setup first: the base title or console keys are missing."
+                        )
+                    fw_path = self.store.base / "code/fw.img"
+                    if not firmware.is_compatible(fw_path.read_bytes()):
+                        raise convert.ConvertError(
+                            "This base title's fw.img is not compatible. "
+                            "Go to Settings → Base title on the Wii U and pick a different Wii VC title "
+                            "(or upload a compatible base .zip in Home Assistant)."
+                        )
                 build_progress = progress
                 if isinstance(disc, archive.ArchiveDisc):
                     src_temp = archive.download_and_extract(
