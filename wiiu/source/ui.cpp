@@ -1251,6 +1251,12 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
     int mode = std::clamp(start, 0, std::max(0, (int) modes.size() - 1));
     s.focus = 100;
 
+    std::string cleanSyn = synopsis;
+    std::string synLow = lower(cleanSyn);
+    if (synLow.find("games database") != std::string::npos || synLow.find("gametdb") != std::string::npos) {
+        cleanSyn.clear();
+    }
+
     std::vector<std::string> badges;
     if (std::string reg = regionName(game.id); !reg.empty()) badges.push_back(reg);
     if (!game.id.empty()) badges.push_back(game.id);
@@ -1262,82 +1268,97 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         }
     }
     if (game.size > 0) badges.push_back(sizeText(game.size));
+    if (!players.empty()) badges.push_back(players + "P");
     if (isInstalled) badges.push_back("Installed");
 
     while (s.begin()) {
         s.title(game.title);
 
-        // Left info card: cover + pill badges + genre + players + synopsis
-        SDL_Rect card{44, 112, 348, 524};
+        // Left card: cover art + clean pill badges only (zero overflow)
+        SDL_Rect card{44, 112, 336, 524};
         fill(card, PANEL, 20);
-        SDL_Rect coverRect{card.x + (card.w - 220) / 2, card.y + 18, 220, 308};
+        SDL_Rect coverRect{card.x + (card.w - 252) / 2, card.y + 22, 252, 353};
         fill(grow(coverRect, 4), RAISED, 12);
         drawCover(game.id, game.title, coverRect, LARGE);
 
-        int py = coverRect.y + coverRect.h + 14;
+        int py = coverRect.y + coverRect.h + 18;
         int rowX = card.x + 16, maxRowW = card.w - 32;
         std::vector<std::vector<std::string>> rows;
         int curW = 0;
         for (const auto &b : badges) {
             int pw = textWidth(b, SMALL) + 22;
-            if (!rows.empty() && curW + 6 + pw <= maxRowW) {
+            if (!rows.empty() && curW + 8 + pw <= maxRowW) {
                 rows.back().push_back(b);
-                curW += 6 + pw;
+                curW += 8 + pw;
             } else {
                 rows.push_back({b});
                 curW = pw;
             }
         }
         for (const auto &rlist : rows) {
+            if (py + 34 > card.y + card.h - 10) break;
             int totalW = 0;
             for (size_t i = 0; i < rlist.size(); i++)
-                totalW += textWidth(rlist[i], SMALL) + 22 + (i ? 6 : 0);
+                totalW += textWidth(rlist[i], SMALL) + 22 + (i ? 8 : 0);
             int px = rowX + (maxRowW - totalW) / 2;
             for (const auto &b : rlist) {
                 SDL_Color tc = b == "Installed" ? GOOD : (b == regionName(game.id) ? ACCENT : TEXT);
                 int w = 0;
                 drawPill(px, py, b, RAISED, tc, w);
-                px += w + 6;
+                px += w + 8;
             }
-            py += 40;
-        }
-        if (!game.genre.empty()) {
-            middle(game.genre, card.x + card.w / 2, py + 12, SMALL, DIM, Center, card.w - 28);
-            py += 26;
-        }
-        if (!players.empty()) {
-            middle("Players: " + players, card.x + card.w / 2, py + 12, SMALL, DIM, Center, card.w - 28);
-            py += 26;
-        }
-        if (!synopsis.empty() && py + 24 < card.y + card.h) {
-            TTF_SetFontWrappedAlign(fonts[SMALL], TTF_WRAPPED_ALIGN_CENTER);
-            text(synopsis, card.x + card.w / 2, py + 4, SMALL, DIM, Center, card.w - 28, true);
-            TTF_SetFontWrappedAlign(fonts[SMALL], TTF_WRAPPED_ALIGN_LEFT);
+            py += 42;
         }
 
-        // Right card: controller mode picker + SD space + Favorite/Install actions
-        SDL_Rect rightCard{418, 112, 818, 524};
-        fill(rightCard, PANEL, 20);
-        text("How should the GamePad work?", rightCard.x + 30, rightCard.y + 20, LARGE);
+        // Right top card: Genre, Players, SD space, and real clipped Synopsis
+        SDL_Rect infoCard{404, 112, 832, 210};
+        fill(infoCard, PANEL, 20);
+        text("Details", infoCard.x + 28, infoCard.y + 18, LARGE);
         if (sdFreeBytes != UINT64_MAX) {
-            middle("SD free: " + sizeText(sdFreeBytes), rightCard.x + rightCard.w - 30, rightCard.y + 38,
+            middle("SD free: " + sizeText(sdFreeBytes), infoCard.x + infoCard.w - 28, infoCard.y + 34,
                    SMALL, DIM, Right);
         }
-        fill({rightCard.x + 30, rightCard.y + 64, rightCard.w - 60, 2}, RAISED);
+        fill({infoCard.x + 28, infoCard.y + 58, infoCard.w - 56, 2}, RAISED);
 
-        const int rowH = 52, gap = 8;
+        int iy = infoCard.y + 72;
+        SDL_Rect infoClip{infoCard.x + 24, infoCard.y + 66, infoCard.w - 48, infoCard.h - 80};
+        SDL_RenderSetClipRect(renderer, &infoClip);
+        std::string line1;
+        if (!game.genre.empty()) line1 = game.genre;
+        if (!players.empty()) line1 += (line1.empty() ? "" : "  ·  ") + players + " player" + (players == "1" ? "" : "s");
+        if (!line1.empty()) {
+            SDL_Rect gRect = text(line1, infoCard.x + 28, iy, NORMAL, TEXT, Left, infoCard.w - 56, true);
+            iy = gRect.y + gRect.h + 10;
+        }
+        if (!cleanSyn.empty()) {
+            text(cleanSyn, infoCard.x + 28, iy, SMALL, DIM, Left, infoCard.w - 56, true);
+        } else if (line1.empty()) {
+            text("Ready to download and install to your Wii U Menu.", infoCard.x + 28, iy, NORMAL, DIM, Left,
+                 infoCard.w - 56, true);
+        }
+        SDL_RenderSetClipRect(renderer, nullptr);
+
+        // Right bottom card: Compact 2-column GamePad mode picker + action buttons
+        SDL_Rect ctrlCard{404, 342, 832, 294};
+        fill(ctrlCard, PANEL, 20);
+        text("Controller mode", ctrlCard.x + 28, ctrlCard.y + 16, NORMAL, DIM);
+        fill({ctrlCard.x + 28, ctrlCard.y + 50, ctrlCard.w - 56, 2}, RAISED);
+
+        const int cols = 2, gapX = 12, gapY = 8, rowH = 44;
+        const int colW = (ctrlCard.w - 56 - gapX) / cols;
         for (int i = 0; i < (int) modes.size(); i++) {
-            SDL_Rect r{rightCard.x + 30, rightCard.y + 80 + i * (rowH + gap), rightCard.w - 60, rowH};
+            int c = i % cols, rw = i / cols;
+            SDL_Rect r{ctrlCard.x + 28 + c * (colW + gapX), ctrlCard.y + 62 + rw * (rowH + gapY), colW, rowH};
             if (s.item(i, r)) mode = i;
-            if (s.focus == i) fill(grow(r, 4), ACCENT, 16);
-            fill(r, mode == i ? RAISED : BAR, 12);
-            fill({r.x + 18, r.y + 14, 24, 24}, mode == i ? ACCENT : DIM, 12);
-            fill({r.x + 22, r.y + 18, 16, 16}, mode == i ? ACCENT : BAR, 8);
-            middle(modes[i], r.x + 56, r.y + rowH / 2, NORMAL, mode == i ? TEXT : DIM, Left, r.w - 72);
+            if (s.focus == i) fill(grow(r, 3), ACCENT, 14);
+            fill(r, mode == i ? RAISED : BAR, 11);
+            fill({r.x + 14, r.y + 12, 20, 20}, mode == i ? ACCENT : DIM, 10);
+            fill({r.x + 18, r.y + 16, 12, 12}, mode == i ? ACCENT : BAR, 6);
+            middle(modes[i], r.x + 44, r.y + rowH / 2, SMALL, mode == i ? TEXT : DIM, Left, r.w - 56);
         }
 
-        SDL_Rect favBtn{rightCard.x + 30, rightCard.y + rightCard.h - 86, 230, 64};
-        SDL_Rect goBtn{rightCard.x + 276, rightCard.y + rightCard.h - 86, rightCard.w - 306, 64};
+        SDL_Rect favBtn{ctrlCard.x + 28, ctrlCard.y + ctrlCard.h - 74, 210, 56};
+        SDL_Rect goBtn{ctrlCard.x + 254, ctrlCard.y + ctrlCard.h - 74, ctrlCard.w - 282, 56};
         bool favHit = s.button(99, favBtn, isFavorite ? "Favorited" : "Favorite", false, NORMAL) || s.pressed(X);
         bool go = s.button(100, goBtn, "Prepare and install", true, LARGE) || s.pressed(PLUS);
         s.hints({{PLUS, "+", "Install"}, {X, "X", isFavorite ? "Unfavorite" : "Favorite"}, {A, "A", "Select"}, {B, "B", "Back"}});

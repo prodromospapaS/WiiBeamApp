@@ -95,9 +95,9 @@ def cover(game_id: str, cache: Path) -> Path | None:
 
 
 def metadata(game_id: str, cache: Path) -> dict[str, str]:
-    """Fetch and cache short player count and synopsis from GameTDB for a game ID."""
+    """Fetch and cache short player count and real game synopsis from GameTDB."""
     cache.mkdir(parents=True, exist_ok=True)
-    meta_file = cache / f"{game_id}.meta.json"
+    meta_file = cache / f"{game_id}.meta2.json"
     if meta_file.exists():
         try:
             return json.loads(meta_file.read_text("utf-8"))
@@ -117,12 +117,13 @@ def metadata(game_id: str, cache: Path) -> dict[str, str]:
         players = re.sub(r"\s+", " ", html_lib.unescape(pm.group(1))).strip()[:40]
 
     synopsis = ""
-    sm = re.search(r'<div[^>]*class=["\']?info["\']?[^>]*>.*?<p[^>]*>(.*?)</p>', body, re.I | re.S)
-    if not sm:
-        sm = re.search(r'<meta[^>]*name=["\']description["\'][^>]*content=["\']([^"\']+)', body, re.I)
+    # Only extract actual game synopsis from the game info table, never the generic site meta tag.
+    sm = re.search(r"synopsis[^<]*</td>\s*<td[^>]*>(.*?)</td>", body, re.I | re.S)
     if sm:
         cleaned = re.sub(r"<[^>]+>", " ", html_lib.unescape(sm.group(1)))
-        synopsis = re.sub(r"\s+", " ", cleaned).strip()[:280]
+        cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        if cleaned and "games database" not in cleaned.lower() and "gametdb" not in cleaned.lower():
+            synopsis = cleaned[:360]
 
     result = {"players": players, "synopsis": synopsis}
     try:
