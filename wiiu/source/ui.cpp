@@ -880,14 +880,33 @@ Result library(const std::vector<Game> &games, LibraryState &state) {
     return {};
 }
 
+static std::string regionName(const std::string &id) {
+    if (id.size() < 4) return "";
+    switch (id[3]) {
+    case 'E': return "USA";
+    case 'P': return "PAL";
+    case 'J': return "JPN";
+    case 'K': return "KOR";
+    default: return "";
+    }
+}
+
 int gamePage(const Game &game, const std::vector<std::string> &modes, int start) {
     Screen s;
     int mode = std::clamp(start, 0, std::max(0, (int) modes.size() - 1));
     s.focus = 100;
+    std::string meta = game.id;
+    if (std::string reg = regionName(game.id); !reg.empty()) meta += " · " + reg;
+    if (!game.format.empty()) {
+        std::string fmt = game.format;
+        for (char &c : fmt) c = (char) SDL_toupper(c);
+        meta += " · " + fmt;
+    }
+    meta += " · " + sizeText(game.size);
     while (s.begin()) {
         s.title(game.title);
         drawCover(game.id, game.title, {64, 128, 300, 420}, LARGE);
-        middle(game.id + "    " + sizeText(game.size), 214, 578, SMALL, DIM, Center);
+        middle(meta, 214, 578, SMALL, DIM, Center, 360);
         middle(game.genre, 214, 612, SMALL, DIM, Center, 360);
 
         text("How should the GamePad work?", 430, 116, LARGE);

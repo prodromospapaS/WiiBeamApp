@@ -9,7 +9,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 
-from . import convert, discs
+from . import convert, discs, remote
 from .firmware import MODES
 from .store import Store, StoreError, read_json, write_json
 
@@ -56,10 +56,15 @@ class JobQueue:
                 shutil.rmtree(folder, ignore_errors=True)
         threading.Thread(target=self._work, name="converter", daemon=True).start()
 
+    def all_discs(self) -> tuple[list, list[str]]:
+        local, local_err = discs.scan(self.store.games)
+        rem, rem_err = remote.scan(self.store.remote_library(), self.store.data / "remote_cache.json")
+        return sorted([*local, *rem], key=lambda d: d.title.lower()), [*local_err, *rem_err]
+
     def add(self, key: str, mode: str) -> Job:
         if mode not in MODES:
             raise StoreError("Unknown controller mode.")
-        disc = next((d for d in discs.scan(self.store.games)[0] if d.key == key), None)
+        disc = next((d for d in self.all_discs()[0] if d.key == key), None)
         if not disc:
             raise StoreError("That game is no longer in the library.")
         with self.lock:
@@ -109,19 +114,27 @@ class JobQueue:
             def progress(detail: str, value: float, job=job) -> None:
                 job.detail, job.progress = detail, round(value, 3)
 
+            src_temp = None
             try:
-                disc = next((d for d in discs.scan(self.store.games)[0] if d.key == job.disc), None)
+                disc = next((d for d in self.all_discs()[0] if d.key == job.disc), None)
                 if not disc:
                     raise convert.ConvertError("The disc dump is no longer in the library.")
+                if isinstance(disc, remote.RemoteDisc):
+                    src_temp = self.store.work / f"{job.id}_src.{disc.fmt}"
+                    remote.download(disc.url, src_temp, progress, cancel)
+                    disc = discs.Disc(src_temp, disc.key, disc.game_id, disc.title, disc.genre, src_temp.stat().st_size)
                 manifest = self.builder(disc, job.mode, self.store, out, progress, cancel, self.download_artwork)
                 result = ("ready", "Ready to install", 1.0, manifest)
             except convert.Cancelled:
                 result = ("failed", "Cancelled", 0.0, [])
-            except convert.ConvertError as e:
+            except (convert.ConvertError, StoreError) as e:
                 result = ("failed", str(e), 0.0, [])
             except Exception as e:      # keep the queue alive whatever one game does
                 log.exception("Conversion of %s failed", job.title)
                 result = ("failed", f"Unexpected error: {e}", 0.0, [])
+            finally:
+                if src_temp:
+                    src_temp.unlink(missing_ok=True)
             with self.lock:
                 del self.cancels[job_id]
                 job.status, job.detail, job.progress, job.manifest = result

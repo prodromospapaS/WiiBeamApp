@@ -280,3 +280,56 @@ def test_cancel_stops_a_running_tool(tmp_path):
     with pytest.raises(convert.Cancelled):
         convert.run(["sleep", "30"], "Sleep", cancel, tmp_path)
     assert time.time() - began < 5
+
+
+def test_remote_library(store):
+    import http.server
+    import socketserver
+
+    disc_bytes = header(b"RMGE01", b"Super Mario Galaxy") + bytes(2048)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/":
+                body = b'<html><body><a href="galaxy.iso">galaxy.iso</a><a href="readme.txt">readme.txt</a></body></html>'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/galaxy.iso":
+                rng = self.headers.get("Range")
+                if rng == "bytes=0-255":
+                    chunk = disc_bytes[:256]
+                    self.send_response(206)
+                    self.send_header("Content-Range", f"bytes 0-255/{len(disc_bytes)}")
+                    self.send_header("Content-Length", str(len(chunk)))
+                    self.end_headers()
+                    self.wfile.write(chunk)
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(disc_bytes)))
+                    self.end_headers()
+                    self.wfile.write(disc_bytes)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    with socketserver.TCPServer(("127.0.0.1", 0), Handler) as srv:
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/"
+            store.set_remote_library(url)
+            q = JobQueue(store, builder=fake_builder)
+            found, problems = q.all_discs()
+            assert not problems and len(found) == 1
+            assert found[0].game_id == "RMGE01" and found[0].size == len(disc_bytes)
+            job = q.add(found[0].key, "gamepad_cc")
+            wait_for(lambda: job.status == "ready")
+            assert not list(store.work.glob("*_src.*"))    # temp download cleaned up
+        finally:
+            srv.shutdown()

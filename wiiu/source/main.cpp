@@ -217,18 +217,6 @@ void installJob(const Job &job) {
                                           "console will refuse the game. Continue anyway?"))
         return;
 
-    bool usb = false;
-    if (console::usbAttached()) {
-        int where = ui::list("Where should it be installed?",
-                             {{"USB storage", "Needs " + mb(total)}, {"Console memory", "Needs " + mb(total)}})
-                        .index;
-        if (where < 0) return;
-        usb = where == 0;
-    } else if (!ui::confirm("Install " + name,
-                            "No Wii U USB storage was found. Install " + mb(total) + " to console memory?", "Install")) {
-        return;
-    }
-
     const std::string rel = FOLDER + "/" + id, folder = SD + rel;
     mkdir((SD + FOLDER).c_str(), 0777);
     mkdir(folder.c_str(), 0777);
@@ -238,7 +226,24 @@ void installJob(const Job &job) {
         if (stat((folder + "/" + f[0]).c_str(), &st) == 0) have += st.st_size;
     }
     const uint64_t needed = total - std::min(have, total);
-    if (console::freeSpace(SD) < needed) throw Error("The SD card needs " + mb(needed) + " of free space for this game.");
+    const uint64_t sdFree = console::freeSpace(SD);
+    if (sdFree < needed) throw Error("The SD card needs " + mb(needed) + " of free space for this game.");
+
+    bool usb = false;
+    const std::string sdNote = sdFree == UINT64_MAX ? "" : " (SD free: " + mb(sdFree) + ")";
+    if (console::usbAttached()) {
+        int where = ui::list("Where should it be installed?",
+                             {{"USB storage", "Needs " + mb(total) + sdNote},
+                              {"Console memory", "Needs " + mb(total) + sdNote}})
+                        .index;
+        if (where < 0) return;
+        usb = where == 0;
+    } else if (!ui::confirm("Install " + name,
+                            "No Wii U USB storage was found. Install " + mb(total) + " to console memory?" +
+                                (sdNote.empty() ? "" : "\n" + sdNote.substr(1)),
+                            "Install")) {
+        return;
+    }
 
     ui::allowHome(false);
     ui::work("Downloading", [&] { downloadFiles(job, files, folder, total); }, "Stop", job[GAME]);
@@ -255,7 +260,8 @@ void installJob(const Job &job) {
     } catch (...) {
         // The game is installed; a leftover package can be removed on the Downloads page.
     }
-    ui::message("Installed", name + " is ready on the Wii U Menu.");
+    ui::message("Installed",
+                name + " is ready on the Wii U Menu.\n\nTemporary files on your SD card and server were cleaned up.");
 }
 
 // Follows a conversion on the server, then installs the result.
@@ -290,7 +296,8 @@ ui::Result showLibrary() {
         }))
         return ui::list("", {}, 0, ui::LibraryTab, "Your library could not be loaded.\nSwitch pages with L or R to try again.");
     std::vector<ui::Game> games;
-    for (auto &g : rows) games.push_back({g[0], g[1], g[3], g[4], strtoull(g[2].c_str(), nullptr, 10)});
+    for (auto &g : rows)
+        games.push_back({g[0], g[1], g[3], g[4], g.size() > 5 ? g[5] : "", strtoull(g[2].c_str(), nullptr, 10)});
     std::vector<std::string> names;
     int start = 0;
     for (auto &m : modes) {

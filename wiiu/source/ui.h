@@ -36,7 +36,7 @@ Result list(const std::string &title, const std::vector<Choice> &items, int star
             const std::string &empty = "");
 
 struct Game {
-    std::string key, id, title, genre;
+    std::string key, id, title, genre, format;
     uint64_t size = 0;
 };
 struct LibraryState { // remembered between visits

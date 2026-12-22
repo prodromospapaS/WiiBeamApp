@@ -96,8 +96,8 @@ async def base_finish(request):
 
 
 async def games(request):
-    found, _ = await asyncio.to_thread(discs.scan, request.app[STORE].games)
-    return tsv(*((d.key, d.game_id, d.size, d.title, d.genre) for d in found))
+    found, _ = await asyncio.to_thread(request.app[JOBS].all_discs)
+    return tsv(*((d.key, d.game_id, d.size, d.title, d.genre, d.to_dict()["format"]) for d in found))
 
 
 async def cover(request):
@@ -184,10 +184,11 @@ async def index(_):
 
 async def overview(request):
     store, jobs = request.app[STORE], request.app[JOBS]
-    found, problems = await asyncio.to_thread(discs.scan, store.games)
+    found, problems = await asyncio.to_thread(jobs.all_discs)
     return web.json_response({
         "version": __version__, "base": store.base_ready(), "keys": store.keys() is not None,
         "integration": request.app[INTEGRATION].installed(), "remote_ready": request.app[INTEGRATION].current(),
+        "remote_library": store.remote_library(),
         "consoles": store.consoles(), "games": [d.to_dict() for d in found], "problems": problems,
         "modes": MODES, "jobs": [j.public() for j in jobs.list()], "free": shutil.disk_usage(store.packages).free})
 
@@ -208,6 +209,12 @@ async def install_integration(request):
 
 async def base_import(request):
     await asyncio.to_thread(request.app[STORE].base_import)
+    return web.json_response({})
+
+
+async def set_remote_library(request):
+    body = await request.json()
+    request.app[STORE].set_remote_library(str(body.get("url", "")))
     return web.json_response({})
 
 
@@ -266,6 +273,7 @@ def admin_app(store: Store, jobs: JobQueue, integration, allow: str | None = ING
         web.get("/", index), web.get("/api/overview", overview), web.post("/api/code", new_code),
         web.delete("/api/consoles/{id}", console_delete), web.post("/api/integration", install_integration),
         web.post("/api/base-import", base_import),
+        web.post("/api/remote-library", set_remote_library),
         web.put("/api/upload/{name}", upload), web.post("/api/jobs", admin_job_add),
         web.delete("/api/jobs/{id}", admin_job_delete)])
     return app

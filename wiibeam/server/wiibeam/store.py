@@ -164,3 +164,14 @@ class Store:
 
     def base_ready(self) -> bool:
         return all((self.base / f).is_file() for f in BASE_REQUIRED)
+
+    # -- remote library --------------------------------------------------------
+    def remote_library(self) -> str:
+        return str(read_json(self.data / "sources.json", {}).get("remote_library", ""))
+
+    def set_remote_library(self, url: str) -> None:
+        cleaned = url.strip()
+        if cleaned and not (cleaned.startswith("http://") or cleaned.startswith("https://")):
+            raise StoreError("Remote library URL must start with http:// or https://")
+        write_json(self.data / "sources.json", {"remote_library": cleaned})
+        (self.data / "remote_cache.json").unlink(missing_ok=True)

@@ -21,6 +21,8 @@ ol{padding-left:22px;margin:0}li{margin-bottom:12px}progress{width:100%;accent-c
 <section><h2>Library</h2>
 <p class="dim">Add dumps of discs you own, or copy them to <b>share/wiibeam/games</b>. Formats: ISO, WBFS, RVZ, WIA.</p>
 <p><input type="file" id="file" accept=".iso,.wbfs,.rvz,.wia" aria-label="Choose a disc dump"> <button id="send">Add to library</button></p>
+<p class="dim">Or point WiiBeam to your own HTTP/HTTPS file server or NAS directory listing:</p>
+<p><input type="url" id="remote" placeholder="http://192.168.1.50:8000/wii/" style="width:320px;max-width:100%" aria-label="Remote library URL"> <button id="saveRemote" class="plain">Save library URL</button></p>
 <p id="upload" class="dim" role="status"></p><div id="games"></div></section>
 <section><h2>Conversions</h2><div id="jobs"></div></section>
 <section><h2>Paired consoles</h2><div id="consoles"></div></section>
@@ -48,9 +50,10 @@ function render(){const s=state,left=Math.max(0,Math.ceil((codeEnds-Date.now())/
  draw("games",[s.games,s.modes,s.problems,s.base&&s.keys],()=>[...s.games.map(g=>{
    const pick=el("select",{ariaLabel:"Controller mode for "+g.title,onchange:()=>chosen[g.key]=pick.value},...Object.entries(s.modes).map(([v,t])=>el("option",{value:v},t)));
    pick.value=chosen[g.key]||"gamepad_cc";
-   return el("div",{className:"row"},el("div",{className:"grow"},g.title,el("div",{className:"dim"},[g.game_id,g.format.toUpperCase(),size(g.size),g.genre].filter(Boolean).join(" · "))),pick,
+   return el("div",{className:"row"},el("div",{className:"grow"},g.title,el("div",{className:"dim"},[g.game_id,g.format.toUpperCase(),g.size?size(g.size):"",g.genre,g.remote?"Remote":""].filter(Boolean).join(" · "))),pick,
     el("button",{disabled:!(s.base&&s.keys),onclick:act(()=>api("jobs","POST",JSON.stringify({game:g.key,mode:pick.value})))},"Convert"))}),
   ...s.problems.map(p=>el("p",{className:"bad"},p)),...(s.games.length?[]:[el("p",{className:"dim"},"No games yet.")])]);
+ if(document.activeElement!==$("remote")&&$("remote").value!==(s.remote_library||""))$("remote").value=s.remote_library||"";
  draw("jobs",s.jobs,()=>s.jobs.length?s.jobs.map(j=>el("div",{className:"row"},el("div",{className:"grow"},j.title,
    el("div",{className:j.status==="failed"?"bad":"dim"},j.detail+(j.status==="ready"?" · "+size(j.size):"")),...(j.status==="running"?[el("progress",{value:j.progress,ariaLabel:"Conversion progress"})]:[])),
    el("button",{className:"plain",onclick:act(()=>api("jobs/"+j.id,"DELETE"))},j.status==="running"||j.status==="queued"?"Cancel":"Remove"))):[el("p",{className:"dim"},"Nothing is converting.")]);
@@ -58,6 +61,7 @@ function render(){const s=state,left=Math.max(0,Math.ceil((codeEnds-Date.now())/
    el("div",{className:"dim"},c.seen?"Last seen "+new Date(c.seen*1000).toLocaleString():"Not used yet")),
    el("button",{className:"plain",onclick:act(()=>api("consoles/"+c.id,"DELETE"))},"Unpair"))):[el("p",{className:"dim"},"No consoles are paired.")]);
  $("foot").textContent="WiiBeam "+s.version+" · "+size(s.free)+" free"}
+$("saveRemote").onclick=act(()=>api("remote-library","POST",JSON.stringify({url:$("remote").value})));
 async function refresh(){state=await api("overview");render()}
 $("send").onclick=async()=>{const f=$("file").files[0];if(!f)return $("upload").textContent="Choose a file first.";$("send").disabled=true;
  try{const step=8*1048576;for(let at=0;at<f.size;at+=step){const url="upload/"+encodeURIComponent(f.name)+"?offset="+at+"&total="+f.size;
