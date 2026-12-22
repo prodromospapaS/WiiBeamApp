@@ -13,8 +13,15 @@
 #include <set>
 #include <stdexcept>
 #ifdef __WIIU__
-#include <coreinit/systeminfo.h>
+#include <camera/camera.h>
+#include <coreinit/cache.h>
+#include <coreinit/memdefaultheap.h>
 #include <coreinit/memory.h>
+#include <coreinit/systeminfo.h>
+#include <vpad/input.h>
+extern "C" {
+#include "quirc.h"
+}
 #else
 #include "preview.h"
 #endif
@@ -742,6 +749,264 @@ bool keyboard(const std::string &title, const std::string &hint, std::string &va
     }
     return false;
 }
+
+#ifdef __WIIU__
+namespace {
+constexpr int CAM_SURFACES = 2;
+
+struct CamState {
+    CAMHandle handle = -1;
+    CAMSurface surfaces[CAM_SURFACES]{};
+    SDL_mutex *lock = nullptr;
+    uint8_t *latestY = nullptr;
+    bool hasFrame = false;
+    bool detached = false;
+    bool stopping = false;
+};
+CamState gCam;
+
+void camEventCallback(CAMEventData *ev) {
+    if (!ev) return;
+    if (ev->eventType == CAMERA_DRC_DETACH) {
+        gCam.detached = true;
+        return;
+    }
+    if (ev->eventType != CAMERA_DECODE_DONE) return;
+    void *buf = ev->decode.surfaceBuffer;
+    if (!buf) return;
+    if (!ev->decode.failed && !gCam.stopping && gCam.lock && gCam.latestY) {
+        DCInvalidateRange(buf, CAMERA_PITCH * CAMERA_HEIGHT);
+        SDL_LockMutex(gCam.lock);
+        const auto *src = static_cast<const uint8_t *>(buf);
+        for (int y = 0; y < CAMERA_HEIGHT; y++) {
+            std::memcpy(gCam.latestY + y * CAMERA_WIDTH, src + y * CAMERA_PITCH, CAMERA_WIDTH);
+        }
+        gCam.hasFrame = true;
+        SDL_UnlockMutex(gCam.lock);
+    }
+    if (!gCam.stopping && gCam.handle >= 0) {
+        for (auto &s : gCam.surfaces) {
+            if (s.surfaceBuffer == buf) {
+                CAMSubmitTargetSurface(gCam.handle, &s);
+                break;
+            }
+        }
+    }
+}
+
+void rumblePulse() {
+    uint8_t pattern[3] = {0xFF, 0xFF, 0x00};
+    VPADControlMotor(VPAD_CHAN_0, pattern, 2);
+}
+
+bool decodeQrFrame(struct quirc *qr, const uint8_t *frameY, bool flipX, std::string &out) {
+    int qw = 0, qh = 0;
+    uint8_t *dst = quirc_begin(qr, &qw, &qh);
+    if (!dst || qw != CAMERA_WIDTH || qh != CAMERA_HEIGHT) return false;
+    if (!flipX) {
+        std::memcpy(dst, frameY, CAMERA_WIDTH * CAMERA_HEIGHT);
+    } else {
+        for (int y = 0; y < CAMERA_HEIGHT; y++) {
+            const uint8_t *sr = frameY + y * CAMERA_WIDTH;
+            uint8_t *dr = dst + y * CAMERA_WIDTH;
+            for (int x = 0; x < CAMERA_WIDTH; x++) dr[x] = sr[CAMERA_WIDTH - 1 - x];
+        }
+    }
+    quirc_end(qr);
+    int count = quirc_count(qr);
+    for (int i = 0; i < count; i++) {
+        struct quirc_code code;
+        struct quirc_data data;
+        quirc_extract(qr, i, &code);
+        if (quirc_decode(&code, &data) == QUIRC_SUCCESS && data.payload_len > 0) {
+            out.assign(reinterpret_cast<const char *>(data.payload), data.payload_len);
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
+bool scanQr(const std::string &title, const std::string &hint, std::string &outText) {
+    gCam = CamState{};
+    gCam.lock = SDL_CreateMutex();
+    gCam.latestY = static_cast<uint8_t *>(std::malloc(CAMERA_WIDTH * CAMERA_HEIGHT));
+    if (!gCam.lock || !gCam.latestY) {
+        if (gCam.lock) SDL_DestroyMutex(gCam.lock);
+        std::free(gCam.latestY);
+        gCam = CamState{};
+        message("Camera", "Out of memory starting the GamePad camera.");
+        return false;
+    }
+
+    CAMSetupInfo setup{};
+    setup.streamInfo.type = CAMERA_STREAM_TYPE_1;
+    setup.streamInfo.width = CAMERA_WIDTH;
+    setup.streamInfo.height = CAMERA_HEIGHT;
+    setup.eventHandler = camEventCallback;
+    setup.mode.forceDrc = FALSE;
+    setup.mode.fps = CAMERA_FPS_15;
+    setup.threadAffinity = OS_THREAD_ATTRIB_AFFINITY_CPU1;
+
+    int32_t memReq = CAMGetMemReq(&setup.streamInfo);
+    if (memReq <= 0) {
+        SDL_DestroyMutex(gCam.lock);
+        std::free(gCam.latestY);
+        gCam = CamState{};
+        message("Camera", "Could not query GamePad camera memory.");
+        return false;
+    }
+    void *workMem = MEMAllocFromDefaultHeapEx(memReq, CAMERA_YUV_BUFFER_ALIGNMENT);
+    void *surfBufs[CAM_SURFACES]{};
+    bool okMem = workMem != nullptr && CAMCheckMemSegmentation(workMem, memReq) == CAMERA_ERROR_OK;
+    for (int i = 0; i < CAM_SURFACES && okMem; i++) {
+        surfBufs[i] = MEMAllocFromDefaultHeapEx(CAMERA_YUV_BUFFER_SIZE, CAMERA_YUV_BUFFER_ALIGNMENT);
+        okMem = surfBufs[i] != nullptr && CAMCheckMemSegmentation(surfBufs[i], CAMERA_YUV_BUFFER_SIZE) == CAMERA_ERROR_OK;
+    }
+    if (!okMem) {
+        for (auto *p : surfBufs)
+            if (p) MEMFreeToDefaultHeap(p);
+        if (workMem) MEMFreeToDefaultHeap(workMem);
+        SDL_DestroyMutex(gCam.lock);
+        std::free(gCam.latestY);
+        gCam = CamState{};
+        message("Camera", "Could not allocate memory for the GamePad camera.");
+        return false;
+    }
+
+    setup.workMem.size = (uint32_t) memReq;
+    setup.workMem.pMem = workMem;
+    CAMError err = CAMERA_ERROR_OK;
+    gCam.handle = CAMInit(0, &setup, &err);
+    if (gCam.handle < 0 || err != CAMERA_ERROR_OK) {
+        for (auto *p : surfBufs) MEMFreeToDefaultHeap(p);
+        MEMFreeToDefaultHeap(workMem);
+        SDL_DestroyMutex(gCam.lock);
+        std::free(gCam.latestY);
+        gCam = CamState{};
+        message("Camera", "The GamePad front camera could not be opened (" + std::to_string(err) + ").");
+        return false;
+    }
+
+    for (int i = 0; i < CAM_SURFACES; i++) {
+        gCam.surfaces[i].surfaceSize = CAMERA_YUV_BUFFER_SIZE;
+        gCam.surfaces[i].surfaceBuffer = surfBufs[i];
+        gCam.surfaces[i].height = CAMERA_HEIGHT;
+        gCam.surfaces[i].width = CAMERA_WIDTH;
+        gCam.surfaces[i].pitch = CAMERA_PITCH;
+        gCam.surfaces[i].alignment = CAMERA_YUV_BUFFER_ALIGNMENT;
+        gCam.surfaces[i].tileMode = 0;
+        gCam.surfaces[i].pixelFormat = 0;
+        CAMSubmitTargetSurface(gCam.handle, &gCam.surfaces[i]);
+    }
+    if (CAMOpen(gCam.handle) != CAMERA_ERROR_OK) {
+        CAMExit(gCam.handle);
+        for (auto *p : surfBufs) MEMFreeToDefaultHeap(p);
+        MEMFreeToDefaultHeap(workMem);
+        SDL_DestroyMutex(gCam.lock);
+        std::free(gCam.latestY);
+        gCam = CamState{};
+        message("Camera", "Could not start capturing from the GamePad front camera.");
+        return false;
+    }
+
+    struct quirc *qr = quirc_new();
+    bool qrOk = qr && quirc_resize(qr, CAMERA_WIDTH, CAMERA_HEIGHT) == 0;
+    SDL_Texture *previewTex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                                CAMERA_WIDTH, CAMERA_HEIGHT);
+    auto *frameY = static_cast<uint8_t *>(std::malloc(CAMERA_WIDTH * CAMERA_HEIGHT));
+    auto *pixels = static_cast<uint32_t *>(std::malloc(CAMERA_WIDTH * CAMERA_HEIGHT * 4));
+
+    bool found = false;
+    std::string decoded;
+    Uint32 foundAt = 0;
+    uint32_t frameNum = 0;
+    Screen s;
+
+    while (s.begin()) {
+        if (gCam.detached) break;
+        bool gotNew = false;
+        if (frameY && gCam.hasFrame) {
+            SDL_LockMutex(gCam.lock);
+            std::memcpy(frameY, gCam.latestY, CAMERA_WIDTH * CAMERA_HEIGHT);
+            gCam.hasFrame = false;
+            SDL_UnlockMutex(gCam.lock);
+            gotNew = true;
+        }
+        if (gotNew && pixels && previewTex) {
+            for (int i = 0; i < CAMERA_WIDTH * CAMERA_HEIGHT; i++) {
+                uint32_t v = frameY[i];
+                pixels[i] = 0xFF000000u | (v << 16) | (v << 8) | v;
+            }
+            SDL_UpdateTexture(previewTex, nullptr, pixels, CAMERA_WIDTH * 4);
+            if (!found && qrOk) {
+                // Alternate normal and mirrored orientation for reliable front-camera reads.
+                bool flip = (frameNum++ & 1) != 0;
+                if (decodeQrFrame(qr, frameY, flip, decoded) || decodeQrFrame(qr, frameY, !flip, decoded)) {
+                    found = true;
+                    foundAt = SDL_GetTicks();
+                    rumblePulse();
+                }
+            }
+        }
+
+        s.title(title);
+        text(hint, W / 2, HEADER + 14, SMALL, DIM, Center, W - 96, true);
+        SDL_Rect box{(W - 560) / 2, 166, 560, 420};
+        fill(grow(box, 6), found ? GOOD : ACCENT, 16);
+        fill(box, DARK, 12);
+        if (previewTex) {
+            SDL_RenderCopyEx(renderer, previewTex, nullptr, &box, 0.0, nullptr, SDL_FLIP_HORIZONTAL);
+        } else {
+            middle("Starting camera...", box.x + box.w / 2, box.y + box.h / 2, NORMAL, DIM, Center);
+        }
+
+        // Targeting corner brackets
+        const int g = 180, rx = box.x + (box.w - g) / 2, ry = box.y + (box.h - g) / 2, b = 32, t = 5;
+        SDL_Color rc = found ? GOOD : ACCENT;
+        fill({rx, ry, b, t}, rc);
+        fill({rx, ry, t, b}, rc);
+        fill({rx + g - b, ry, b, t}, rc);
+        fill({rx + g - t, ry, t, b}, rc);
+        fill({rx, ry + g - t, b, t}, rc);
+        fill({rx, ry + g - b, t, b}, rc);
+        fill({rx + g - b, ry + g - t, b, t}, rc);
+        fill({rx + g - t, ry + g - b, t, b}, rc);
+
+        middle(found ? "QR code detected!" : "Hold the QR code in front of the GamePad camera", W / 2, 616,
+               NORMAL, found ? GOOD : TEXT, Center);
+        s.hints({{B, "B", "Cancel"}});
+        bool cancel = s.pressed(B);
+        s.end();
+
+        if (found && SDL_GetTicks() - foundAt > 350) break;
+        if (cancel) break;
+    }
+
+    VPADStopMotor(VPAD_CHAN_0);
+    gCam.stopping = true;
+    CAMClose(gCam.handle);
+    SDL_Delay(50);
+    CAMExit(gCam.handle);
+    if (previewTex) SDL_DestroyTexture(previewTex);
+    if (qr) quirc_destroy(qr);
+    std::free(frameY);
+    std::free(pixels);
+    for (auto *p : surfBufs) MEMFreeToDefaultHeap(p);
+    MEMFreeToDefaultHeap(workMem);
+    SDL_DestroyMutex(gCam.lock);
+    std::free(gCam.latestY);
+    gCam = CamState{};
+
+    if (found) {
+        outText = decoded;
+        return true;
+    }
+    return false;
+}
+#else
+bool scanQr(const std::string &, const std::string &, std::string &) { return false; }
+#endif
 
 Result list(const std::string &title, const std::vector<Choice> &items, int start, Tab tab, const std::string &empty) {
     Screen s;

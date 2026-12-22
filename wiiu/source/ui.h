@@ -17,6 +17,8 @@ bool confirm(const std::string &title, const std::string &text, const std::strin
 
 enum class Mode { Address, Code, Search };
 bool keyboard(const std::string &title, const std::string &hint, std::string &value, size_t max, Mode mode);
+// Auto-detects a QR code using the GamePad front camera and vibrates when found.
+bool scanQr(const std::string &title, const std::string &hint, std::string &outText);
 
 struct Choice {
     std::string title, detail = {};

@@ -172,11 +172,13 @@ function renderArchive(){
 function render(){const s=state,left=Math.max(0,Math.ceil((codeEnds-Date.now())/60000));
  if(code&&Date.now()>codeEnds)code="";
  const directAddr=s.local_url||(/\.ui\.nabu\.casa$/i.test(location.hostname)?"http://<home-assistant-ip>:8123":location.origin);
- draw("setup",[s.integration,s.remote_ready,s.consoles.length>0,s.base,s.keys,code,left,directAddr],()=>[
+ const qrPayload=code&&directAddr.indexOf("<")<0?("wiibeam|"+directAddr+"|"+code):(directAddr.indexOf("<")<0?directAddr:"");
+ draw("setup",[s.integration,s.remote_ready,s.consoles.length>0,s.base,s.keys,code,left,directAddr,qrPayload],()=>[
   step(s.remote_ready,"Remote access",el("p",{className:"dim"},s.remote_ready?"Restart Home Assistant if you have not since installing it, then accept WiiBeam under Settings, Devices & services. If asked manually, use this app's hostname (shown on its info page) and port 8098.":"Installs a small integration so your Wii U can reach WiiBeam through your Home Assistant address. Then restart Home Assistant."),
    ...(s.remote_ready?[]:[el("button",{onclick:act(()=>api("integration","POST"))},s.integration?"Update integration":"Install integration")])),
-  step(s.consoles.length>0,"Pair your Wii U",el("p",{className:"dim"},"Open WiiBeam on the Wii U and start setup. Enter your Home Assistant IP address (",el("b",{},directAddr),") and then the pairing code below. For remote play with the best speeds, connect over your direct VPN and use the same Home Assistant IP."),
+  step(s.consoles.length>0,"Pair your Wii U",el("p",{className:"dim"},"Open WiiBeam on the Wii U and start setup. Enter your Home Assistant IP address (",el("b",{},directAddr),") or scan the QR code with the GamePad front camera. For remote play with the best speeds, connect over your direct VPN and use the same Home Assistant IP."),
    ...(code?[el("p",{id:"code"},code),el("p",{className:"dim"},"Valid for "+left+" more minutes, for one console.")]:[]),
+   ...(qrPayload?[el("div",{style:"margin:10px 0"},el("img",{src:"api/qr?text="+encodeURIComponent(qrPayload),alt:"QR code for Wii U setup",width:220,height:220,style:"display:block;background:#fff;padding:6px;border-radius:8px;border:1px solid var(--line)"}),el("div",{className:"dim",style:"margin-top:4px"},code?"Scan to fill both IP address and pairing code":"Scan to fill IP address (create a pairing code to include both)"))]:[]),
    el("button",{onclick:act(async()=>{const c=await api("code","POST");code=c.code;codeEnds=Date.now()+c.seconds*1000})},code?"New code":"Create pairing code")),
   step(s.base&&s.keys,"Base title and console keys",el("p",{className:"dim"},"The Wii U app copies these from your own console during its setup. If no Wii title is installed there, copy the folders of one you dumped to share/wiibeam/base and import it."),
    ...(s.base?[]:[el("button",{className:"plain",onclick:act(()=>api("base-import","POST"))},"Import from share")]))]);

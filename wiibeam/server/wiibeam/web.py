@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import logging
 import os
@@ -233,6 +234,28 @@ async def overview(request):
         "modes": MODES, "jobs": [j.public() for j in jobs.list()], "free": shutil.disk_usage(store.packages).free})
 
 
+async def qr_code(request):
+    """Render a high-contrast QR code PNG locally for the Wii U GamePad camera scanner."""
+    text = request.query.get("text", "").strip()
+    if not text or len(text) > 300:
+        raise StoreError("Invalid QR code text.")
+    def _make_png() -> bytes:
+        import qrcode
+        qr = qrcode.QRCode(
+            error_correction=qrcode.constants.ERROR_CORRECT_M,
+            box_size=10,
+            border=4,
+        )
+        qr.add_data(text)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="black", back_color="white")
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+    png = await asyncio.to_thread(_make_png)
+    return web.Response(body=png, content_type="image/png", headers={"Cache-Control": "no-store"})
+
+
 async def new_code(request):
     return web.json_response(request.app[STORE].new_code())
 
@@ -366,7 +389,7 @@ def admin_app(store: Store, jobs: JobQueue, integration, allow: str | None = ING
     app[STORE], app[JOBS] = store, jobs
     app[ALLOW], app[INTEGRATION] = allow, integration
     app.add_routes([
-        web.get("/", index), web.get("/api/overview", overview), web.post("/api/code", new_code),
+        web.get("/", index), web.get("/api/overview", overview), web.get("/api/qr", qr_code), web.post("/api/code", new_code),
         web.delete("/api/consoles/{id}", console_delete), web.post("/api/integration", install_integration),
         web.post("/api/base-import", base_import),
         web.post("/api/remote-library", set_remote_library),

@@ -250,6 +250,10 @@ async def _admin_api(store, tmp_path):
             assert (await c.put(f"/api/upload/{name}?offset=0&total=1", data=b"x", headers=ours)).status in (400, 404)
         assert (await c.put("/api/upload/bad.iso?offset=0&total=3", data=b"abc", headers=ours)).status == 400
         assert (await c.post("/api/integration", headers=ours)).status == 200
+        qr_res = await c.get("/api/qr?text=wiibeam%7Chttp%3A%2F%2F192.168.1.10%3A8123%7CABCDEFGH")
+        assert qr_res.status == 200 and qr_res.content_type == "image/png"
+        assert (await qr_res.read()).startswith(b"\x89PNG\r\n\x1a\n")
+        assert (await c.get("/api/qr")).status == 400
         o = await (await c.get("/api/overview")).json()
         assert o["remote_ready"] and [g["file"] for g in o["games"]] == ["My Game.iso"]
     async with TestClient(TestServer(web.admin_app(store, jobs, integration))) as c:

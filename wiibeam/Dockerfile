@@ -9,7 +9,7 @@ RUN git clone https://github.com/Maschell/nuspacker /src && cd /src && git check
 FROM debian:trixie-slim
 ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl default-jre-headless python3 python3-aiohttp python3-cryptography python3-pil python3-requests wit \
+      ca-certificates curl default-jre-headless python3 python3-aiohttp python3-cryptography python3-pil python3-qrcode python3-requests wit \
  && rm -rf /var/lib/apt/lists/*
 RUN set -e; case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
       amd64) f=nodtool-linux-x86_64; h=ee8345c004248eb82a86dd0c6068e0fcf3dc75baf68d18fe949bf4589822f5a5 ;; \

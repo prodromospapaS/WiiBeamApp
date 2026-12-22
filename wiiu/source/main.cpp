@@ -75,28 +75,72 @@ template <typename F> bool attempt(const std::string &title, F &&action) {
     return false;
 }
 
-bool setupAddress() {
+static void parseQrPayload(const std::string &qr, std::string &outAddr, std::string &outCode) {
+    outCode.clear();
+    if (qr.rfind("wiibeam|", 0) == 0) {
+        size_t a = 8;
+        size_t b = qr.find('|', a);
+        if (b == std::string::npos) {
+            outAddr = qr.substr(a);
+        } else {
+            outAddr = qr.substr(a, b - a);
+            outCode = qr.substr(b + 1, 8);
+        }
+    } else {
+        outAddr = qr;
+    }
+    while (!outAddr.empty() && (outAddr.back() == ' ' || outAddr.back() == '\r' || outAddr.back() == '\n'))
+        outAddr.pop_back();
+}
+
+bool setupAddress(std::string &scannedCode) {
     static std::string address;
+    scannedCode.clear();
     while (ui::running()) {
-        if (!ui::keyboard("Setup 1 of 4: Server",
-                          "Type the Home Assistant address shown on the WiiBeam page (for example https://myhome.duckdns.org "
-                          "or http://192.168.1.x:8123 on your home network).",
-                          address, 200, ui::Mode::Address))
-            return false;
-        if (address.rfind("http://", 0) == 0 &&
+        int method = ui::list("Setup 1 of 4: Server",
+                              {{"Scan QR code", "Auto-detect using the GamePad front camera"},
+                               {"Type address manually", "Enter your Home Assistant IP (for example http://192.168.1.x:8123)"}})
+                         .index;
+        if (method < 0) return false;
+        if (method == 0) {
+            std::string qr;
+            if (!ui::scanQr("Setup 1 of 4: Scan QR code",
+                            "Show the QR code from the WiiBeam page in Home Assistant to the GamePad front camera.", qr))
+                continue;
+            parseQrPayload(qr, address, scannedCode);
+        } else if (!ui::keyboard("Setup 1 of 4: Server",
+                                 "Type your Home Assistant IP address shown on the WiiBeam page (for example "
+                                 "http://192.168.1.x:8123).",
+                                 address, 200, ui::Mode::Address)) {
+            continue;
+        }
+        if (address.empty()) continue;
+        if (method == 1 && address.rfind("http://", 0) == 0 &&
             !ui::confirm("Not encrypted", "This address starts with http://, so others on the network could read the "
-                                          "console's access key. Only use it inside your own home network."))
+                                          "console's access key. Only use it on your home network or over a direct VPN."))
             continue;
         Server found;
         if (attempt("Server not found", [&] { ui::work("Finding your server", [&] { found.find(address); }); })) {
             server = found;
             return true;
         }
+        scannedCode.clear();
     }
     return false;
 }
 
-bool setupPairing() {
+bool setupPairing(const std::string &presetCode = "") {
+    if (!presetCode.empty() && presetCode.size() == 8) {
+        if (attempt("Pairing failed", [&] {
+                Rows r = ask("Pairing", [&] {
+                    return server.post("/pair", "{\"code\":" + jsonText(presetCode) + ",\"name\":\"Wii U\"}");
+                });
+                if (r.empty() || r[0].size() < 2) throw Error("The server sent an unexpected answer.");
+                server.token = r[0][1];
+                saveSettings();
+            }))
+            return true;
+    }
     while (ui::running()) {
         std::string typed;
         if (!ui::keyboard("Setup 2 of 4: Pairing",
@@ -167,8 +211,9 @@ bool finishSetup() {
 // Stopping halfway keeps the connection that worked before.
 bool runSetup() {
     const Server before = server;
-    if (!setupAddress()) return false;
-    if (!setupPairing()) {
+    std::string scannedCode;
+    if (!setupAddress(scannedCode)) return false;
+    if (!setupPairing(scannedCode)) {
         server = before;
         return false;
     }
