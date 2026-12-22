@@ -3,17 +3,16 @@
 # WiiBeam for Home Assistant and Wii U
 
 Turn dumps of your own Wii discs into Wii U channels. Home Assistant does the conversion, and an app on the
-Wii U downloads and installs the result. The two can be on different networks.
+Wii U downloads, installs, and cleans up the result. The two can be on different networks.
 
-**[Download the Wii U app (wiibeam.wuhb)](https://github.com/prodromospapaS/WiiBeamApp/releases/latest)**
+**[Download the latest Wii U app (`wiibeam.zip` / `wiibeam.wuhb`)](https://github.com/prodromospapaS/WiiBeamApp/releases/latest)**
 
-> **Status: early version.** The server and the Home Assistant connection are tested. The Wii U app compiles but has
-> not been run on a console yet, so treat your first install as a test.
+> Extract `wiibeam.zip` and copy the `wiibeam` folder straight into `wiiu/apps/` on your SD card.
 
 ## What you need
 
 - Home Assistant OS on a 64-bit Intel/AMD or ARM machine, with at least 20 GB free
-- A Home Assistant address that works from outside your home, with HTTPS
+- A Home Assistant address reachable from your Wii U (local `http://<ip>:8123` on your home network, or HTTPS for remote use)
 - A Wii U with [Aroma](https://wiiu.hacks.guide/), its signature patches, and free space on the SD card
 - Dumps of Wii discs you own (`.iso`, `.wbfs`, `.rvz` or `.wia`)
 - One Wii title from your own Wii U to use as the base, such as a Wii game you bought in the eShop
@@ -26,32 +25,48 @@ WiiBeam does not include or download games, base titles or console keys.
 2. Open the menu in the top right, choose **Repositories**, and add
    `https://github.com/prodromospapaS/WiiBeamApp`
 3. Install **WiiBeam** and start it. The first install builds the app on your machine and can take several minutes.
-4. Open WiiBeam and press **Install integration**, then restart Home Assistant.
+4. Open WiiBeam from the sidebar and press **Install integration**, then restart Home Assistant.
 5. Under **Settings > Devices & services**, accept **WiiBeam**. If it is not listed, choose **Add integration** and
-   search for WiiBeam. The host is the app's hostname, shown on its info page, and the port is `8098`.
+   search for WiiBeam. The host is the app's hostname (shown on its info page) and the port is `8098`.
 
-## 2. Install on the Wii U
+The **WiiBeam** integration page displays your **Home network address**, **Remote address**, and **App host** as diagnostic sensors.
 
-1. Copy `wiibeam.wuhb` to `wiiu/apps/` on the SD card.
-2. Open WiiBeam from the Wii U Menu and choose **Start setup**:
-   1. **Server:** type your Home Assistant address.
-   2. **Pairing:** type the code from **Create pairing code** on the WiiBeam page.
+## 2. Set up Home Assistant and Wii U together
+
+1. Open the **WiiBeam** page in Home Assistant and leave it open. It shows your current Home Assistant address and lets you create a pairing code.
+2. Copy `wiibeam/wiibeam.wuhb` to `wiiu/apps/wiibeam/` on your SD card.
+3. Open **WiiBeam** from the Wii U Menu and choose **Start setup**:
+   1. **Server:** type the Home Assistant address shown on the WiiBeam page.
+   2. **Pairing:** type the 8-character code from **Create pairing code** on the WiiBeam page.
    3. **Base title:** pick an installed Wii title. It is copied to your server.
    4. **Keys:** agree to send the two encryption keys that packages need. They are the same on every Wii U.
 
 If no Wii title is installed, copy the `code`, `content` and `meta` folders of one you dumped to
 `share/wiibeam/base`, then press **Import from share** on the WiiBeam page.
 
-## 3. Play
+## 3. Add games and play
 
-Add dumps on the WiiBeam page or copy them to `share/wiibeam/games`. On the Wii U, open **Library**, pick a game and how
-the GamePad should work, and wait. The app then downloads and installs the game. Interrupted downloads continue where
-they stopped.
+You can provide your own disc dumps in any of three ways:
+- Upload them directly on the **WiiBeam** page in Home Assistant.
+- Copy them to `share/wiibeam/games`.
+- Set a **Remote library URL** on the WiiBeam page pointing to your own HTTP/HTTPS directory listing or JSON index.
+  You can use the included helper script (with HTTP `Range` support for fast header probing):
+  ```sh
+  python scripts/serve_library.py "D:\WiiGames" --port 8000
+  # or serve a text file with one local URL per line:
+  python scripts/serve_library.py --urls local_urls.txt --port 8000
+  ```
+
+On the Wii U, open **Library** to browse your games with box cover art, genre filtering (`X`), and search (`Y`).
+Pick a game and how the GamePad should work, and Home Assistant converts it (downloading remote sources on demand
+and deleting the temporary disc copy when done). The Wii U app shows free SD space, downloads with resume support,
+installs directly to USB storage or console memory, and deletes the temporary files from both the SD card and the
+server once installed.
 
 ## How it connects
 
 ```
-Wii U app --HTTPS--> your Home Assistant address --> WiiBeam integration --> WiiBeam app
+Wii U app --HTTPS/HTTP--> your Home Assistant address --> WiiBeam integration --> WiiBeam app
 ```
 
 The Wii U always makes the connection, so nothing needs opening at its end. Pairing gives each console its own key,
@@ -64,16 +79,17 @@ unpair it if you give the card away.
 All scripts need only Docker.
 
 ```sh
-wiibeam/test.sh   # server tests, using synthetic discs
-wiiu/build.sh     # builds wiiu/build/wiibeam.wuhb
+wiibeam/test.sh      # server tests, using synthetic discs
+wiiu/build.sh        # builds wiiu/build/wiibeam.wuhb
 wiiu/preview/run.sh  # runs the Wii U UI on your PC and saves screenshots
 ```
 
 | Folder | Contents |
 | :-- | :-- |
 | `wiibeam/` | Home Assistant app: conversion server and admin page |
-| `wiibeam/integration/` | Home Assistant integration that forwards console requests |
+| `wiibeam/integration/` | Home Assistant integration that forwards console requests and exposes address sensors |
 | `wiiu/` | Wii U app |
+| `scripts/` | Optional helper script (`serve_library.py`) to serve a local disc folder or URL list |
 
 ## Credits
 
