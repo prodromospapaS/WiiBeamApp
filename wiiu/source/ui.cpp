@@ -1324,7 +1324,8 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         fill({infoCard.x + 28, infoCard.y + 58, infoCard.w - 56, 2}, RAISED);
 
         int iy = infoCard.y + 72;
-        SDL_Rect infoClip{infoCard.x + 24, infoCard.y + 66, infoCard.w - 48, infoCard.h - 80};
+        int synReserve = (variantCount > 1 && !versionLabel.empty()) ? 44 : 14;
+        SDL_Rect infoClip{infoCard.x + 24, infoCard.y + 66, infoCard.w - 48, infoCard.h - 66 - synReserve};
         SDL_RenderSetClipRect(renderer, &infoClip);
         std::string line1;
         if (!game.genre.empty()) line1 = game.genre;
@@ -1339,11 +1340,11 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
             text("Ready to download and install to your Wii U Menu.", infoCard.x + 28, iy, NORMAL, DIM, Left,
                  infoCard.w - 56, true);
         }
+        SDL_RenderSetClipRect(renderer, nullptr);
         if (variantCount > 1 && !versionLabel.empty()) {
             std::string vTxt = "Version: " + versionLabel + "  (" + std::to_string(variantCount) + " available)";
             middle(vTxt, infoCard.x + 28, infoCard.y + infoCard.h - 24, SMALL, ACCENT, Left, infoCard.w - 56);
         }
-        SDL_RenderSetClipRect(renderer, nullptr);
 
         // Right bottom card: Compact 2-column GamePad mode picker + action buttons
         SDL_Rect ctrlCard{404, 342, 832, 294};
@@ -1351,6 +1352,14 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         text("Controller mode", ctrlCard.x + 28, ctrlCard.y + 16, NORMAL, DIM);
         fill({ctrlCard.x + 28, ctrlCard.y + 50, ctrlCard.w - 56, 2}, RAISED);
 
+        auto shortMode = [](const std::string &m) -> std::string {
+            if (m == "GamePad as Classic Controller") return "Classic (GamePad)";
+            if (m == "GamePad as Classic Controller, L/R on ZL/ZR") return "Classic (L/R on ZL/ZR)";
+            if (m == "GamePad as Wii Remote (upright)") return "Wii Remote (Upright)";
+            if (m == "GamePad as Wii Remote (sideways)") return "Wii Remote (Sideways)";
+            if (m == "Real Wii Remotes only") return "Wii Remotes only";
+            return m;
+        };
         const int cols = 2, gapX = 12, gapY = 8, rowH = 44;
         const int colW = (ctrlCard.w - 56 - gapX) / cols;
         for (int i = 0; i < (int) modes.size(); i++) {
@@ -1361,7 +1370,7 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
             fill(r, mode == i ? RAISED : BAR, 11);
             fill({r.x + 14, r.y + 12, 20, 20}, mode == i ? ACCENT : DIM, 10);
             fill({r.x + 18, r.y + 16, 12, 12}, mode == i ? ACCENT : BAR, 6);
-            middle(modes[i], r.x + 44, r.y + rowH / 2, SMALL, mode == i ? TEXT : DIM, Left, r.w - 56);
+            middle(shortMode(modes[i]), r.x + 44, r.y + rowH / 2, SMALL, mode == i ? TEXT : DIM, Left, r.w - 56);
         }
 
         bool verHit = false;
