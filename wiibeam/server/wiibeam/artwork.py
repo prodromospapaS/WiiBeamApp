@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 from .discs import Disc
 
@@ -20,10 +20,14 @@ log = logging.getLogger(__name__)
 SOURCE = "https://raw.githubusercontent.com/UWUVCI-Prime/UWUVCI-Images/master/wii/{id}/{name}.png"
 MAX_IMAGE = 8 * 1024 * 1024
 TARGETS = {"iconTex": ((128, 128), "RGBA"), "bootTvTex": ((1280, 720), "RGB"), "bootDrcTex": ((854, 480), "RGB")}
+ALT_REGIONS = "EPJKDFSIXUY"
 
 
 def _download(game_id: str, name: str) -> Image.Image | None:
-    for gid in dict.fromkeys([game_id, *(game_id[:3] + r + game_id[4:] for r in "EPJ")]):
+    if not game_id or len(game_id) != 6:
+        return None
+    candidates = dict.fromkeys([game_id, *(game_id[:3] + r + game_id[4:] for r in ALT_REGIONS)])
+    for gid in candidates:
         try:
             with urllib.request.urlopen(SOURCE.format(id=gid, name=name), timeout=8) as r:
                 image = Image.open(io.BytesIO(r.read(MAX_IMAGE)))
@@ -37,8 +41,70 @@ def _download(game_id: str, name: str) -> Image.Image | None:
     return None
 
 
+def _load_cover_image(game_id: str, cache_dir: Path | None) -> Image.Image | None:
+    if not cache_dir or not game_id or len(game_id) != 6:
+        return None
+    path = cover(game_id, cache_dir)
+    if not path:
+        return None
+    try:
+        img = Image.open(path)
+        img.load()
+        return img.convert("RGB")
+    except (OSError, ValueError):
+        return None
+
+
+def _compose_icon_from_cover(cov: Image.Image, size: tuple[int, int]) -> Image.Image:
+    w, h = size
+    bg = cov.resize((w, h), Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(radius=6))
+    bg = ImageEnhance.Brightness(bg).enhance(0.45).convert("RGBA")
+    pad = max(6, w // 14)
+    inner_h = h - pad * 2
+    inner_w = max(1, int(inner_h * cov.width / max(1, cov.height)))
+    if inner_w > w - pad * 2:
+        inner_w = w - pad * 2
+        inner_h = max(1, int(inner_w * cov.height / max(1, cov.width)))
+    fg = cov.resize((inner_w, inner_h), Image.Resampling.LANCZOS).convert("RGBA")
+    bg.paste(fg, ((w - inner_w) // 2, (h - inner_h) // 2), fg)
+    return bg
+
+
+def _compose_banner_from_cover(cov: Image.Image, title: str, size: tuple[int, int]) -> Image.Image:
+    w, h = size
+    # Full-bleed blurred darkened cover background
+    bg_scale = max(w / max(1, cov.width), h / max(1, cov.height))
+    bw, bh = int(cov.width * bg_scale) + 1, int(cov.height * bg_scale) + 1
+    bg = cov.resize((bw, bh), Image.Resampling.LANCZOS)
+    left, top = (bw - w) // 2, (bh - h) // 2
+    bg = bg.crop((left, top, left + w, top + h))
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=max(10, h // 32)))
+    bg = ImageEnhance.Brightness(bg).enhance(0.32).convert("RGB")
+
+    # Crisp framed box cover on the left
+    cov_h = int(h * 0.72)
+    cov_w = max(1, int(cov_h * cov.width / max(1, cov.height)))
+    cx = int(w * 0.08)
+    cy = (h - cov_h) // 2
+    draw = ImageDraw.Draw(bg)
+    draw.rectangle((cx - 4, cy - 4, cx + cov_w + 4, cy + cov_h + 4), fill=(0, 180, 240))
+    fg = cov.resize((cov_w, cov_h), Image.Resampling.LANCZOS)
+    bg.paste(fg, (cx, cy))
+
+    # Clean title on the right
+    tx = cx + cov_w + int(w * 0.06)
+    max_tw = max(120, w - tx - int(w * 0.06))
+    font_size = max(24, h // 11)
+    font = ImageFont.load_default(font_size)
+    wrap_chars = max(10, int(max_tw / (font_size * 0.56)))
+    lines = "\n".join(textwrap.wrap(title, wrap_chars)[:4])
+    draw.multiline_text((tx, h // 2 - int(h * 0.04)), lines, font=font, fill="white", anchor="lm", align="left")
+    draw.rectangle((0, h - max(6, h // 72), w, h), fill=(0, 180, 240))
+    return bg
+
+
 def _draw(title: str, size: tuple[int, int]) -> Image.Image:
-    """A plain title card, used when there is no artwork."""
+    """A plain title card, used when neither UWUVCI-Images nor GameTDB artwork exists."""
     w, h = size
     image = Image.new("RGB", size, (18, 52, 86))
     draw = ImageDraw.Draw(image)
@@ -50,14 +116,30 @@ def _draw(title: str, size: tuple[int, int]) -> Image.Image:
     return image
 
 
-def write(meta: Path, disc: Disc, download: bool) -> None:
+def write(meta: Path, disc: Disc, download: bool, cover_cache: Path | None = None) -> None:
     tv = None
+    cov = None
+    cov_loaded = False
+
+    def get_cov() -> Image.Image | None:
+        nonlocal cov, cov_loaded
+        if not cov_loaded:
+            cov_loaded = True
+            cov = _load_cover_image(disc.game_id, cover_cache) if download else None
+        return cov
+
     for name, (size, mode) in TARGETS.items():
         image = _download(disc.game_id, name) if download else None
         if name == "bootTvTex":
             tv = image
-        image = image or (tv if name == "bootDrcTex" else None) or _draw(disc.title, size)
-        image.convert(mode).resize(size, Image.Resampling.LANCZOS).save(meta / f"{name}.tga", "TGA")
+        if image is None and name == "bootDrcTex" and tv is not None:
+            image = tv
+        if image is None:
+            c = get_cov()
+            if c is not None:
+                image = _compose_icon_from_cover(c, size) if name == "iconTex" else _compose_banner_from_cover(c, disc.title, size)
+        image = image or _draw(disc.title, size)
+        image.convert(mode).resize(size, Image.Resampling.LANCZOS).save(meta / f"{name}.tga", "TGA", compression=None)
 
 
 COVER = "https://art.gametdb.com/wii/cover/{lang}/{id}.png"

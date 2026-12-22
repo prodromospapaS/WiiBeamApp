@@ -661,6 +661,25 @@ def test_archive_grouping_and_non_retail_filter(store):
     assert len(p2) == 1 and "Rev 1" in p2[0].version and len(g2[p2[0].key]) == 2
 
 
+def test_artwork_cover_fallback_builds_icon_and_boot_screens(tmp_path, monkeypatch):
+    from PIL import Image
+    meta = tmp_path / "meta"
+    covers = tmp_path / "covers"
+    meta.mkdir()
+    covers.mkdir()
+    # Seed a cached GameTDB cover and pretend UWUVCI-Images returns None
+    cov = Image.new("RGB", (160, 224), (200, 60, 40))
+    cov.save(covers / "SOJP41.png", "PNG")
+    monkeypatch.setattr(artwork, "_download", lambda gid, name: None)
+    disc = discs.Disc(tmp_path / "game.iso", "k", "SOJP41", "Rayman Origins", "Platformer", 1000)
+    artwork.write(meta, disc, download=True, cover_cache=covers)
+    for name, expected_size in (("iconTex", (128, 128)), ("bootTvTex", (1280, 720)), ("bootDrcTex", (854, 480))):
+        tga = meta / f"{name}.tga"
+        assert tga.is_file()
+        with Image.open(tga) as im:
+            assert im.size == expected_size
+
+
 def test_firmware_already_patched_and_base_zip(store, tmp_path):
     import zipfile
     make_disc.base_title(tmp_path / "base")

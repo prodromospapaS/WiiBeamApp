@@ -144,7 +144,7 @@ def build_package(disc: Disc, mode: str, store: Store, out: Path, progress: Prog
         fw = stage / "code/fw.img"
         fw.write_bytes(firmware.patch(fw.read_bytes(), mode))
         write_metadata(stage, disc)
-        artwork.write(stage / "meta", disc, download_artwork)
+        artwork.write(stage / "meta", disc, download_artwork, cover_cache=store.data / "covers")
 
         def on_sector(done: int, total: int) -> None:
             check()
