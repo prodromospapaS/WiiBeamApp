@@ -7,6 +7,7 @@
 #include <mbedtls/sha256.h>
 #include <memory>
 #include <mutex>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #ifdef __WIIU__
@@ -64,6 +65,13 @@ struct Request {
         curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
         curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 60L);
         curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(c, CURLOPT_TCP_NODELAY, 1L);
+        curl_easy_setopt(c, CURLOPT_SOCKOPTFUNCTION,
+                         +[](void *, curl_socket_t fd, curlsocktype) -> int {
+                             int rcv = 256 * 1024;
+                             setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof(rcv));
+                             return CURL_SOCKOPT_OK;
+                         });
         // Redirects are not followed, so the console key is only ever sent to the address the user typed.
         curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 0L);
         curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https");
@@ -305,7 +313,7 @@ void Server::download(const std::string &path, const std::string &file, uint64_t
             r.base = have;
             r.total = size;
             if (have) curl_easy_setopt(r.c, CURLOPT_RESUME_FROM_LARGE, (curl_off_t) have);
-            curl_easy_setopt(r.c, CURLOPT_BUFFERSIZE, 256L * 1024);
+            curl_easy_setopt(r.c, CURLOPT_BUFFERSIZE, 512L * 1024);
             curl_easy_setopt(r.c, CURLOPT_WRITEDATA, &sink);
             curl_easy_setopt(r.c, CURLOPT_WRITEFUNCTION, +[](char *p, size_t, size_t n, void *self) -> size_t {
                 auto *s = static_cast<Sink *>(self);

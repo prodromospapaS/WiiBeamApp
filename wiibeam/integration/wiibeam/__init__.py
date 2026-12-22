@@ -65,7 +65,7 @@ class WiiBeamView(HomeAssistantView):
                     h: answer.headers[h] for h in RESPONSE_HEADERS if h in answer.headers})
                 response.headers["Cache-Control"] = "no-store"
                 await response.prepare(request)
-                async for chunk in answer.content.iter_chunked(256 * 1024):
+                async for chunk in answer.content.iter_chunked(1024 * 1024):
                     await response.write(chunk)
                 await response.write_eof()
                 return response
