@@ -284,9 +284,10 @@ async def set_remote_library(request):
 async def archive_games(request):
     q = request.query.get("q", "")
     region = request.query.get("region", "")
+    genre = request.query.get("genre", "")
     limit = max(1, min(200, int(request.query.get("limit", "50"))))
     offset = max(0, int(request.query.get("offset", "0")))
-    data = await asyncio.to_thread(request.app[JOBS].archive.search, q, region, limit, offset)
+    data = await asyncio.to_thread(request.app[JOBS].archive.search, q, region, genre, limit, offset)
     return web.json_response(data)
 
 

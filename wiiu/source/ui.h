@@ -42,7 +42,7 @@ struct Game {
     uint64_t size = 0;
 };
 struct LibraryState { // remembered between visits
-    std::string search, genre, focusKey;
+    std::string search, genre, region, focusKey;
 };
 Result library(const std::vector<Game> &games, LibraryState &state);
 int gamePage(const Game &game, const std::vector<std::string> &modes, int start); // chosen mode, or -1

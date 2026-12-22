@@ -517,6 +517,8 @@ async def _archive_api_check(store, jobs, mk):
         assert o["archive"]["enabled"] and o["archive"]["authenticated"] and o["archive"]["count"] == 2
         res = await (await c.get("/api/archive/games?q=mario")).json()
         assert res["total"] == 1 and res["items"][0]["key"] == mk.key
+        gres = await (await c.get("/api/archive/games?genre=Racing")).json()
+        assert "Racing" in gres["genres"] and any(i["key"] == mk.key for i in gres["items"])
         v = await (await c.post("/api/archive/verify", headers=ours)).json()
         assert v["ok"]
     async with TestClient(TestServer(web.console_app(store, jobs))) as c:

@@ -1097,6 +1097,19 @@ Result list(const std::string &title, const std::vector<Choice> &items, int star
     return {};
 }
 
+static std::string regionName(const std::string &id) {
+    if (id.size() < 4) return "";
+    switch (id[3]) {
+    case 'E': return "USA";
+    case 'N': return "USA";
+    case 'P': return "Europe";
+    case 'X': case 'Y': case 'Z': case 'D': case 'F': case 'S': case 'I': case 'H': case 'U': return "Europe";
+    case 'J': return "Japan";
+    case 'K': case 'Q': case 'T': return "Korea";
+    default: return "";
+    }
+}
+
 Result library(const std::vector<Game> &games, LibraryState &state) {
     const int columns = 6, coverW = 160, coverH = 224, cellW = 196, cellH = 290, left = (W - columns * cellW) / 2;
     while (alive) {
@@ -1105,14 +1118,15 @@ Result library(const std::vector<Game> &games, LibraryState &state) {
         for (int i = 0; i < (int) games.size(); i++) {
             auto genres = split(games[i].genre);
             if (!state.genre.empty() && std::find(genres.begin(), genres.end(), state.genre) == genres.end()) continue;
+            if (!state.region.empty() && regionName(games[i].id) != state.region) continue;
             if (lower(games[i].title + " " + games[i].id).find(wanted) == std::string::npos) continue;
             shown.push_back(i);
         }
         Screen s;
         for (int n = 0; n < (int) shown.size(); n++)
             if (games[shown[n]].key == state.focusKey) s.focus = n;
-        bool search = false, genre = false, clear = false;
-        for (bool first = true; !search && !genre && !clear; first = false) {
+        bool search = false, genre = false, region = false, clear = false;
+        for (bool first = true; !search && !genre && !region && !clear; first = false) {
             if (!s.begin()) return {};
             Result out;
             SDL_Rect area{0, HEADER, W, H - HEADER - FOOTER};
@@ -1144,17 +1158,20 @@ Result library(const std::vector<Game> &games, LibraryState &state) {
             std::string filter;
             if (!state.search.empty()) filter = "\"" + state.search + "\"";
             if (!state.genre.empty()) filter += (filter.empty() ? "" : ", ") + state.genre;
+            if (!state.region.empty()) filter += (filter.empty() ? "" : ", ") + state.region;
             std::string count = std::to_string(shown.size()) + (shown.size() == 1 ? " game" : " games");
             middle(filter.empty() ? count : filter + ": " + count, W - 40, HEADER / 2, SMALL, filter.empty() ? DIM : ACCENT, Right, 560);
 
             std::vector<Hint> hints{{R, "L R", "Switch page"}};
             if (!filter.empty()) hints.push_back({B, "B", "Show all"});
+            hints.push_back({MINUS, "-", "Region"});
             hints.push_back({X, "X", "Genre"});
             hints.push_back({Y, "Y", "Search"});
             hints.push_back({A, "A", "Select"});
             s.hints(hints);
             search = s.pressed(Y);
             genre = s.pressed(X);
+            region = s.pressed(MINUS);
             clear = s.pressed(B) && !filter.empty();
             for (int step : {s.pressed(ZL) ? -2 * columns : 0, s.pressed(ZR) ? 2 * columns : 0})
                 if (step && !shown.empty()) {
@@ -1165,8 +1182,24 @@ Result library(const std::vector<Game> &games, LibraryState &state) {
             s.end();
             if (out.index >= 0 || out.tab != NoTab) return out;
         }
-        if (clear) state.search.clear(), state.genre.clear();
+        if (clear) state.search.clear(), state.genre.clear(), state.region.clear();
         if (search) keyboard("Search", "Part of a game's title or ID. Leave it empty to show every game.", state.search, 40, Mode::Search);
+        if (region) {
+            std::set<std::string> names;
+            for (auto &g : games) {
+                std::string reg = regionName(g.id);
+                if (!reg.empty()) names.insert(reg);
+            }
+            std::vector<Choice> choices{{"All regions"}};
+            int at = 0;
+            for (auto &n : names) {
+                if (n == state.region) at = (int) choices.size();
+                choices.push_back({n});
+            }
+            int pick = list("Region", choices, at).index;
+            if (pick == 0) state.region.clear();
+            if (pick > 0) state.region = *std::next(names.begin(), pick - 1);
+        }
         if (genre) {
             std::set<std::string> names;
             for (auto &g : games)
@@ -1183,17 +1216,6 @@ Result library(const std::vector<Game> &games, LibraryState &state) {
         }
     }
     return {};
-}
-
-static std::string regionName(const std::string &id) {
-    if (id.size() < 4) return "";
-    switch (id[3]) {
-    case 'E': return "USA";
-    case 'P': return "PAL";
-    case 'J': return "JPN";
-    case 'K': return "KOR";
-    default: return "";
-    }
 }
 
 int gamePage(const Game &game, const std::vector<std::string> &modes, int start) {

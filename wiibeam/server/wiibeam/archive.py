@@ -558,14 +558,30 @@ class ArchiveCatalog:
         ordered.extend(sorted(seen - set(ordered)))
         return ordered
 
-    def search(self, query: str = "", region: str = "", limit: int = 50, offset: int = 0) -> dict:
+    def available_genres(self) -> list[str]:
+        seen: set[str] = set()
+        with self._lock:
+            for d in self._discs:
+                for part in d.genre.split(","):
+                    g = part.strip()
+                    if g:
+                        seen.add(g)
+        return sorted(seen, key=str.lower)
+
+    def search(self, query: str = "", region: str = "", genre: str = "",
+               limit: int = 50, offset: int = 0) -> dict:
         all_items, _ = self.discs(wait_if_empty=False)
         words = query.lower().split()
         reg = region.strip().lower()
+        gen = genre.strip().lower()
         filtered: list[ArchiveDisc] = []
         for d in all_items:
             if reg and reg != "all" and d.region.lower() != reg:
                 continue
+            if gen and gen != "all":
+                parts = [p.strip().lower() for p in d.genre.split(",")]
+                if gen not in parts and gen not in d.genre.lower():
+                    continue
             if words:
                 hay = f"{d.clean_title} {d.name} {d.game_id} {d.genre} {d.region} {d.languages}".lower()
                 if not all(w in hay for w in words):
@@ -575,6 +591,7 @@ class ArchiveCatalog:
         return {
             "total": len(filtered),
             "regions": self.available_regions(),
+            "genres": self.available_genres(),
             "items": [d.to_dict() for d in page],
         }
 

@@ -43,6 +43,7 @@ ol{padding-left:22px;margin:0}li{margin-bottom:12px}progress{width:100%;accent-c
 <div id="archBrowser" style="margin-top:12px">
  <div class="bar">
   <input type="search" id="archSearch" placeholder="Search Wii games..." style="flex:1 1 220px" aria-label="Search Archive.org games">
+  <select id="archGenre" aria-label="Filter by genre"><option value="">All genres</option></select>
   <select id="archRegion" aria-label="Filter by region"><option value="">All regions</option></select>
  </div>
  <div id="archGames"></div>
@@ -60,7 +61,7 @@ ol{padding-left:22px;margin:0}li{margin-bottom:12px}progress{width:100%;accent-c
 <p class="dim" id="foot"></p></main>
 <script>
 const $=id=>document.getElementById(id);
-let state,chosen={},code="",codeEnds=0,drawn={},archPage=0,archSig="",archItemsSig="",archTimer=0,archData={total:0,regions:[],items:[]};
+let state,chosen={},code="",codeEnds=0,drawn={},archPage=0,archSig="",archItemsSig="",archTimer=0,archData={total:0,regions:[],genres:[],items:[]};
 const PAGE_SIZE=50;
 const COMMON_REGIONS=["USA","Europe","Japan","Korea","Australia","World","Germany","France","Spain","Italy","Netherlands","Scandinavia"];
 const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
@@ -72,14 +73,18 @@ function draw(id,data,make){const k=JSON.stringify(data);if(drawn[id]===k)return
 function step(done,title,...body){return el("li",{},el("b",{className:done?"ok":""},(done?"Done: ":"")+title),...body)}
 
 async function loadArchiveGames(){
- if(!state||!state.archive||!state.archive.enabled){archData={total:0,regions:[],items:[]};renderArchiveList();return}
- const q=$("archSearch").value.trim(),reg=$("archRegion").value;
- const params=new URLSearchParams({q,region:reg,limit:String(PAGE_SIZE),offset:String(archPage*PAGE_SIZE)});
+ if(!state||!state.archive||!state.archive.enabled){archData={total:0,regions:[],genres:[],items:[]};renderArchiveList();return}
+ const q=$("archSearch").value.trim(),reg=$("archRegion").value,gen=$("archGenre").value;
+ const params=new URLSearchParams({q,region:reg,genre:gen,limit:String(PAGE_SIZE),offset:String(archPage*PAGE_SIZE)});
  archData=await api("archive/games?"+params.toString());
- const cur=$("archRegion").value;
+ const curReg=$("archRegion").value;
  const regList=["",...(archData.regions||[])];
  draw("archRegion",regList,()=>regList.map(r=>el("option",{value:r},r||"All regions")));
- if(regList.includes(cur))$("archRegion").value=cur;
+ if(regList.includes(curReg))$("archRegion").value=curReg;
+ const curGen=$("archGenre").value;
+ const genList=["",...(archData.genres||[])];
+ draw("archGenre",genList,()=>genList.map(g=>el("option",{value:g},g||"All genres")));
+ if(genList.includes(curGen))$("archGenre").value=curGen;
  renderArchiveList();
 }
 
@@ -207,6 +212,7 @@ $("archSaveSettings").onclick=act(async()=>{
  $("archNotice").className="ok";$("archNotice").textContent="Saved catalog settings.";
 });
 $("archSearch").oninput=()=>{clearTimeout(archTimer);archTimer=setTimeout(()=>{archPage=0;loadArchiveGames().catch(e=>$("error").textContent=e.message)},200)};
+$("archGenre").onchange=()=>{archPage=0;loadArchiveGames().catch(e=>$("error").textContent=e.message)};
 $("archRegion").onchange=()=>{archPage=0;loadArchiveGames().catch(e=>$("error").textContent=e.message)};
 $("saveRemote").onclick=act(()=>api("remote-library","POST",JSON.stringify({url:$("remote").value})));
 async function refresh(){state=await api("overview");render()}
