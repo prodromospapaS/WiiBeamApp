@@ -11,7 +11,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import __version__, artwork, discs
+from . import __version__, archive, artwork, discs
 from .firmware import DEFAULT_MODE, MODES
 from .integration import Integration
 from .jobs import JobQueue
@@ -96,7 +96,7 @@ async def base_finish(request):
 
 
 async def games(request):
-    found, _ = await asyncio.to_thread(request.app[JOBS].all_discs)
+    found, _ = await asyncio.to_thread(request.app[JOBS].all_discs, True)
     return tsv(*((d.key, d.game_id, d.size, d.title, d.genre, d.to_dict()["format"]) for d in found))
 
 
@@ -184,11 +184,13 @@ async def index(_):
 
 async def overview(request):
     store, jobs = request.app[STORE], request.app[JOBS]
-    found, problems = await asyncio.to_thread(jobs.all_discs)
+    found, problems = await asyncio.to_thread(jobs.local_and_remote_discs)
+    if store.archive_config().get("enabled"):
+        jobs.archive.trigger_refresh()
     return web.json_response({
         "version": __version__, "base": store.base_ready(), "keys": store.keys() is not None,
         "integration": request.app[INTEGRATION].installed(), "remote_ready": request.app[INTEGRATION].current(),
-        "remote_library": store.remote_library(),
+        "remote_library": store.remote_library(), "archive": jobs.archive.status(),
         "consoles": store.consoles(), "games": [d.to_dict() for d in found], "problems": problems,
         "modes": MODES, "jobs": [j.public() for j in jobs.list()], "free": shutil.disk_usage(store.packages).free})
 
@@ -216,6 +218,62 @@ async def set_remote_library(request):
     body = await request.json()
     request.app[STORE].set_remote_library(str(body.get("url", "")))
     return web.json_response({})
+
+
+async def archive_games(request):
+    q = request.query.get("q", "")
+    region = request.query.get("region", "")
+    limit = max(1, min(200, int(request.query.get("limit", "50"))))
+    offset = max(0, int(request.query.get("offset", "0")))
+    data = await asyncio.to_thread(request.app[JOBS].archive.search, q, region, limit, offset)
+    return web.json_response(data)
+
+
+async def archive_config(request):
+    body = await request.json()
+    store, jobs = request.app[STORE], request.app[JOBS]
+    enabled = body["enabled"] if "enabled" in body else None
+    items = body["items"] if "items" in body else None
+    regions = body["regions"] if "regions" in body else None
+    cfg = store.set_archive_settings(enabled=enabled, items=items, regions=regions)
+    if cfg.get("enabled"):
+        jobs.archive.trigger_refresh(force=items is not None)
+    return web.json_response(jobs.archive.status())
+
+
+async def archive_refresh(request):
+    jobs = request.app[JOBS]
+    await asyncio.to_thread(jobs.archive.refresh, True)
+    return web.json_response(jobs.archive.status())
+
+
+async def archive_login(request):
+    body = await request.json()
+    store, jobs = request.app[STORE], request.app[JOBS]
+    await asyncio.to_thread(archive.login, store, str(body.get("email", "")), str(body.get("password", "")))
+    return web.json_response(jobs.archive.status())
+
+
+async def archive_cookies(request):
+    body = await request.json()
+    store, jobs = request.app[STORE], request.app[JOBS]
+    await asyncio.to_thread(archive.apply_cookie_string, store, str(body.get("cookies", "")))
+    return web.json_response(jobs.archive.status())
+
+
+async def archive_logout(request):
+    request.app[STORE].clear_archive_credentials()
+    return web.json_response(request.app[JOBS].archive.status())
+
+
+async def archive_verify(request):
+    store, jobs = request.app[STORE], request.app[JOBS]
+    discs_list, _ = jobs.archive.discs(wait_if_empty=False)
+    sample = discs_list[0] if discs_list else None
+    ok, message = await asyncio.to_thread(
+        archive.verify_access, store.archive_config(), sample, jobs.archive.download_base
+    )
+    return web.json_response({"ok": ok, "message": message})
 
 
 def _game_path(store: Store, name: str) -> Path:
@@ -274,6 +332,10 @@ def admin_app(store: Store, jobs: JobQueue, integration, allow: str | None = ING
         web.delete("/api/consoles/{id}", console_delete), web.post("/api/integration", install_integration),
         web.post("/api/base-import", base_import),
         web.post("/api/remote-library", set_remote_library),
+        web.get("/api/archive/games", archive_games), web.post("/api/archive/config", archive_config),
+        web.post("/api/archive/refresh", archive_refresh), web.post("/api/archive/login", archive_login),
+        web.post("/api/archive/cookies", archive_cookies), web.post("/api/archive/logout", archive_logout),
+        web.post("/api/archive/verify", archive_verify),
         web.put("/api/upload/{name}", upload), web.post("/api/jobs", admin_job_add),
         web.delete("/api/jobs/{id}", admin_job_delete)])
     return app

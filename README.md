@@ -17,7 +17,7 @@ Wii U downloads, installs, and cleans up the result. The two can be on different
 - Dumps of Wii discs you own (`.iso`, `.wbfs`, `.rvz` or `.wia`)
 - One Wii title from your own Wii U to use as the base, such as a Wii game you bought in the eShop
 
-WiiBeam does not include or download games, base titles or console keys.
+WiiBeam does not include games, base titles or console keys.
 
 ## 1. Install in Home Assistant
 
@@ -46,8 +46,13 @@ If no Wii title is installed, copy the `code`, `content` and `meta` folders of o
 
 ## 3. Add games and play
 
-You can provide your own disc dumps in any of three ways:
-- Upload them directly on the **WiiBeam** page in Home Assistant.
+You can get games in any of four ways:
+- **Archive.org Redump catalog (built in, same method as desktop WiiBeam):** Enabled by default using the
+  `Wii-Redump-2024-Individual-Games-Part1`–`Part6` collections. Open the **WiiBeam** page in Home Assistant to
+  sign in with your free Archive.org account (email/password or cookies), optionally filter by region, browse/search
+  the catalog, or browse and trigger conversions directly from the Wii U. Downloads support resume and automatically
+  extract and clean up temporary files when done.
+- Upload your own disc dumps directly on the **WiiBeam** page in Home Assistant.
 - Copy them to `share/wiibeam/games`.
 - Set a **Remote library URL** on the WiiBeam page pointing to your own HTTP/HTTPS directory listing or JSON index.
   You can use the included helper script (with HTTP `Range` support for fast header probing):

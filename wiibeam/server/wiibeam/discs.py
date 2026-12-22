@@ -46,6 +46,27 @@ def _genres() -> dict[str, str]:
     return json.loads((DATA / "wiitdb_genres.json").read_text("utf-8"))
 
 
+def lookup_genre(game_id: str) -> str:
+    """Lookup formatted genre string for a game ID with 4-char and 3-char prefix fallback."""
+    if not game_id:
+        return ""
+    genres = _genres()
+    gid = game_id.strip().upper()
+    if gid in genres:
+        return genres[gid]
+    if len(gid) >= 4:
+        pref4 = gid[:4]
+        for k, v in genres.items():
+            if k.startswith(pref4):
+                return v
+    if len(gid) >= 3:
+        pref3 = gid[:3]
+        for k, v in genres.items():
+            if k.startswith(pref3):
+                return v
+    return ""
+
+
 def read_header(path: Path) -> tuple[str, str]:
     """Return (game id, title stored on the disc)."""
     try:
@@ -73,7 +94,7 @@ def load(path: Path, root: Path) -> Disc:
     game_id, name = read_header(path)
     relative = path.relative_to(root).as_posix()
     return Disc(path, hashlib.sha256(relative.encode()).hexdigest()[:16], game_id,
-                _titles().get(game_id) or name or path.stem, _genres().get(game_id, ""), path.stat().st_size)
+                _titles().get(game_id) or name or path.stem, lookup_genre(game_id), path.stat().st_size)
 
 
 def scan(root: Path) -> tuple[list[Disc], list[str]]:

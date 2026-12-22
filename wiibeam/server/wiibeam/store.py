@@ -21,6 +21,14 @@ KEY_HASHES = {
     "wii_common": "de38aeab4fe0c36d828a47e6fd315100e7ce234d3b00aa25e6ad6f5ff2824af8",
     "wiiu_common": "3b4011e584ae694f59f49df13aa5f471a4230ff7c2c7078361b7d624b8eeaa9b",
 }
+DEFAULT_ARCHIVE_ITEMS = [
+    "Wii-Redump-2024-Individual-Games-Part1",
+    "Wii-Redump-2024-Individual-Games-Part2",
+    "Wii-Redump-2024-Individual-Games-Part3",
+    "Wii-Redump-2024-Individual-Games-Part4",
+    "Wii-Redump-2024-Individual-Games-Part5",
+    "Wii-Redump-2024-Individual-Games-Part6",
+]
 
 
 class StoreError(Exception):
@@ -46,14 +54,16 @@ def _digest(token: str) -> str:
 
 
 class Store:
-    def __init__(self, data: Path, share: Path):
+    def __init__(self, data: Path, share: Path, archive_default_enabled: bool = False):
         self.data, self.share = data, share
         self.games = share / "games"
         self.base = data / "base"
         self.work = data / "work"
+        self.downloads = data / "downloads"
         self.packages = data / "packages"
         self._base_new = data / "base_incoming"
-        for p in (self.games, self.work, self.packages):
+        self._archive_default_enabled = archive_default_enabled
+        for p in (self.games, self.work, self.downloads, self.packages):
             p.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._consoles: dict[str, dict] = read_json(data / "consoles.json", {})
@@ -175,3 +185,88 @@ class Store:
             raise StoreError("Remote library URL must start with http:// or https://")
         write_json(self.data / "sources.json", {"remote_library": cleaned})
         (self.data / "remote_cache.json").unlink(missing_ok=True)
+
+    # -- archive.org Redump source ---------------------------------------------
+    def archive_config(self) -> dict:
+        raw = read_json(self.data / "archive.json", None)
+        defaults = {
+            "enabled": self._archive_default_enabled,
+            "items": list(DEFAULT_ARCHIVE_ITEMS),
+            "regions": [],
+            "email": "",
+            "screenname": "",
+            "logged_in_user": "",
+            "logged_in_sig": "",
+            "s3_access": "",
+            "s3_secret": "",
+        }
+        if not isinstance(raw, dict):
+            return defaults
+        out = {**defaults, **raw}
+        if not isinstance(out["items"], list) or not out["items"]:
+            out["items"] = list(DEFAULT_ARCHIVE_ITEMS)
+        if not isinstance(out["regions"], list):
+            out["regions"] = []
+        return out
+
+    def _save_archive_config(self, cfg: dict) -> None:
+        write_json(self.data / "archive.json", cfg)
+
+    def set_archive_settings(
+        self,
+        enabled: bool | None = None,
+        items: list[str] | None = None,
+        regions: list[str] | None = None,
+    ) -> dict:
+        with self._lock:
+            cfg = self.archive_config()
+            if enabled is not None:
+                cfg["enabled"] = bool(enabled)
+            if items is not None:
+                cleaned = [s.strip() for s in items if isinstance(s, str) and s.strip()]
+                if not cleaned:
+                    cleaned = list(DEFAULT_ARCHIVE_ITEMS)
+                for item in cleaned:
+                    if "/" in item or "\\" in item or ".." in item or any(c.isspace() for c in item):
+                        raise StoreError(f"Invalid Archive.org item ID: {item}")
+                cfg["items"] = cleaned
+            if regions is not None:
+                cfg["regions"] = [r.strip() for r in regions if isinstance(r, str) and r.strip()]
+            self._save_archive_config(cfg)
+            return cfg
+
+    def set_archive_credentials(
+        self,
+        email: str,
+        screenname: str,
+        logged_in_user: str,
+        logged_in_sig: str,
+        s3_access: str = "",
+        s3_secret: str = "",
+    ) -> None:
+        with self._lock:
+            cfg = self.archive_config()
+            cfg["email"] = email.strip()
+            cfg["screenname"] = screenname.strip()
+            cfg["logged_in_user"] = logged_in_user.strip()
+            cfg["logged_in_sig"] = logged_in_sig.strip()
+            cfg["s3_access"] = s3_access.strip()
+            cfg["s3_secret"] = s3_secret.strip()
+            self._save_archive_config(cfg)
+
+    def clear_archive_credentials(self) -> None:
+        self.set_archive_credentials("", "", "", "", "", "")
+
+    def archive_public(self) -> dict:
+        cfg = self.archive_config()
+        authed = bool(
+            (cfg.get("logged_in_user") and cfg.get("logged_in_sig"))
+            or (cfg.get("s3_access") and cfg.get("s3_secret"))
+        )
+        return {
+            "enabled": bool(cfg.get("enabled")),
+            "items": list(cfg.get("items") or DEFAULT_ARCHIVE_ITEMS),
+            "regions": list(cfg.get("regions") or []),
+            "authenticated": authed,
+            "account": (cfg.get("screenname") or cfg.get("email") or "") if authed else "",
+        }

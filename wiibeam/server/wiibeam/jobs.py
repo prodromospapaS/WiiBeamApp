@@ -9,7 +9,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 
-from . import convert, discs, remote
+from . import archive, convert, discs, remote
 from .firmware import MODES
 from .store import Store, StoreError, read_json, write_json
 
@@ -36,8 +36,15 @@ class Job:
 
 
 class JobQueue:
-    def __init__(self, store: Store, download_artwork: bool = True, builder=convert.build_package):
+    def __init__(
+        self,
+        store: Store,
+        download_artwork: bool = True,
+        builder=convert.build_package,
+        archive_catalog: archive.ArchiveCatalog | None = None,
+    ):
         self.store, self.download_artwork, self.builder = store, download_artwork, builder
+        self.archive = archive_catalog or archive.ArchiveCatalog(store)
         self.file = store.data / "jobs.json"
         self.lock = threading.Lock()
         self.pending: queue.Queue[str] = queue.Queue()
@@ -56,15 +63,29 @@ class JobQueue:
                 shutil.rmtree(folder, ignore_errors=True)
         threading.Thread(target=self._work, name="converter", daemon=True).start()
 
-    def all_discs(self) -> tuple[list, list[str]]:
+    def local_and_remote_discs(self) -> tuple[list, list[str]]:
         local, local_err = discs.scan(self.store.games)
         rem, rem_err = remote.scan(self.store.remote_library(), self.store.data / "remote_cache.json")
         return sorted([*local, *rem], key=lambda d: d.title.lower()), [*local_err, *rem_err]
 
+    def all_discs(self, wait_archive: bool = False) -> tuple[list, list[str]]:
+        base, base_err = self.local_and_remote_discs()
+        arch, arch_err = self.archive.discs(wait_if_empty=wait_archive)
+        return sorted([*base, *arch], key=lambda d: d.title.lower()), [*base_err, *arch_err]
+
+    def _find_disc(self, key: str, wait_archive: bool = False):
+        if key.startswith("a_"):
+            found = self.archive.get(key)
+            if not found and wait_archive:
+                self.archive.discs(wait_if_empty=True)
+                found = self.archive.get(key)
+            return found
+        return next((d for d in self.local_and_remote_discs()[0] if d.key == key), None)
+
     def add(self, key: str, mode: str) -> Job:
         if mode not in MODES:
             raise StoreError("Unknown controller mode.")
-        disc = next((d for d in self.all_discs()[0] if d.key == key), None)
+        disc = self._find_disc(key)
         if not disc:
             raise StoreError("That game is no longer in the library.")
         with self.lock:
@@ -116,18 +137,39 @@ class JobQueue:
 
             src_temp = None
             try:
-                disc = next((d for d in self.all_discs()[0] if d.key == job.disc), None)
+                disc = self._find_disc(job.disc, wait_archive=True)
                 if not disc:
                     raise convert.ConvertError("The disc dump is no longer in the library.")
-                if isinstance(disc, remote.RemoteDisc):
-                    src_temp = self.store.work / f"{job.id}_src.{disc.fmt}"
+                build_progress = progress
+                if isinstance(disc, archive.ArchiveDisc):
+                    src_temp = archive.download_and_extract(
+                        disc,
+                        self.store.archive_config(),
+                        self.store.downloads,
+                        f"{job.id}_src",
+                        progress,
+                        cancel,
+                        download_base=self.archive.download_base,
+                    )
+                    real_gid, real_header = discs.read_header(src_temp)
+                    real_title = discs._titles().get(real_gid) or real_header or disc.clean_title
+                    real_genre = archive.lookup_genre(discs._genres(), real_gid) or disc.genre
+                    with self.lock:
+                        job.game_id = real_gid
+                        job.title = real_title
+                        self._save()
+                    disc = discs.Disc(src_temp, disc.key, real_gid, real_title, real_genre, src_temp.stat().st_size)
+                    build_progress = lambda detail, value: progress(detail, 0.25 + 0.75 * value)
+                elif isinstance(disc, remote.RemoteDisc):
+                    src_temp = self.store.downloads / f"{job.id}_src.{disc.fmt}"
                     remote.download(disc.url, src_temp, progress, cancel)
                     disc = discs.Disc(src_temp, disc.key, disc.game_id, disc.title, disc.genre, src_temp.stat().st_size)
-                manifest = self.builder(disc, job.mode, self.store, out, progress, cancel, self.download_artwork)
+                    build_progress = lambda detail, value: progress(detail, 0.20 + 0.80 * value)
+                manifest = self.builder(disc, job.mode, self.store, out, build_progress, cancel, self.download_artwork)
                 result = ("ready", "Ready to install", 1.0, manifest)
             except convert.Cancelled:
                 result = ("failed", "Cancelled", 0.0, [])
-            except (convert.ConvertError, StoreError) as e:
+            except (convert.ConvertError, discs.DiscError, StoreError) as e:
                 result = ("failed", str(e), 0.0, [])
             except Exception as e:      # keep the queue alive whatever one game does
                 log.exception("Conversion of %s failed", job.title)

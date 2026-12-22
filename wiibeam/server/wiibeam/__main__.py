@@ -35,9 +35,10 @@ def announce() -> None:
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     data = Path(os.environ.get("WIIBEAM_DATA", "/data"))
-    store = Store(data, Path(os.environ.get("WIIBEAM_SHARE", "/share/wiibeam")))
+    store = Store(data, Path(os.environ.get("WIIBEAM_SHARE", "/share/wiibeam")), archive_default_enabled=True)
     options = read_json(data / "options.json", {})
     jobs = JobQueue(store, options.get("download_artwork", True))
+    jobs.archive.trigger_refresh()
     integration = Integration(Path("/opt/integration/wiibeam"), Path("/homeassistant"))
     allow = None if os.environ.get("WIIBEAM_DEV") == "1" else INGRESS_PROXY
     for app, port in ((admin_app(store, jobs, integration, allow), ADMIN_PORT), (console_app(store, jobs), CONSOLE_PORT)):

@@ -11,7 +11,7 @@ import make_disc
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from wiibeam import artwork, convert, discs, firmware, nfs, store as store_module, web
+from wiibeam import archive, artwork, convert, discs, firmware, nfs, store as store_module, web
 from wiibeam.integration import Integration
 from wiibeam.jobs import JobQueue
 from wiibeam.store import Store, StoreError
@@ -330,6 +330,193 @@ def test_remote_library(store):
             assert found[0].game_id == "RMGE01" and found[0].size == len(disc_bytes)
             job = q.add(found[0].key, "gamepad_cc")
             wait_for(lambda: job.status == "ready")
-            assert not list(store.work.glob("*_src.*"))    # temp download cleaned up
+            assert not list(store.downloads.glob("*_src.*"))    # temp download cleaned up
         finally:
             srv.shutdown()
+
+
+def test_archive_redump_parsing_and_auth(store):
+    parsed = archive.parse_redump_name("Legend of Zelda, The - Twilight Princess (USA) (En,Fr,Es) (Rev 2).zip")
+    assert parsed["title"] == "The Legend of Zelda - Twilight Princess"
+    assert parsed["region"] == "USA"
+    assert parsed["languages"] == "En,Fr,Es"
+    assert parsed["version"] == "Rev 2"
+
+    idx = archive.TitleIndex({"RZDE01": "The Legend of Zelda: Twilight Princess", "RZDP01": "The Legend of Zelda: Twilight Princess"})
+    assert idx.resolve(parsed["title"], "USA") == "RZDE01"
+    assert idx.resolve(parsed["title"], "Europe") == "RZDP01"
+
+    who = archive.apply_cookie_string(store, "logged-in-user=alice%40example.com; logged-in-sig=secret_sig_123")
+    assert who == "alice@example.com"
+    pub = store.archive_public()
+    assert pub["authenticated"] and pub["account"] == "alice@example.com"
+    assert "secret_sig_123" not in str(pub)
+    store.clear_archive_credentials()
+    assert not store.archive_public()["authenticated"]
+
+
+def test_archive_catalog_resume_and_conversion(store):
+    import http.server
+    import json
+    import socketserver
+    import urllib.parse
+    import zipfile
+
+    disc_bytes = header(b"RMCE01", b"Mario Kart Wii") + bytes(4096)
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("Mario Kart Wii (USA) (En,Fr,Es).iso", disc_bytes)
+    zip_bytes = zip_buf.getvalue()
+
+    zip_name = "Mario Kart Wii (USA) (En,Fr,Es).zip"
+    eu_name = "Wii Sports (Europe) (En,Fr,De,Es,It).zip"
+    seen_ranges = []
+    seen_cookies = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            if self.path.startswith("/xauthn/"):
+                length = int(self.headers.get("Content-Length") or 0)
+                body = urllib.parse.parse_qs(self.rfile.read(length).decode())
+                ok = body.get("email") == ["user@example.com"] and body.get("password") == ["pw123"]
+                payload = (
+                    {
+                        "success": True,
+                        "values": {
+                            "screenname": "RetroFan",
+                            "cookies": {"logged-in-user": "user%40example.com", "logged-in-sig": "sig999"},
+                            "s3": {"access": "acc1", "secret": "sec2"},
+                        },
+                    }
+                    if ok
+                    else {"success": False, "values": {"reason": "account_bad_password"}}
+                )
+                raw = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def do_GET(self):
+            if self.path == "/metadata/Test-Part1":
+                raw = json.dumps({
+                    "files": [
+                        {"name": zip_name, "size": str(len(zip_bytes)), "md5": "abc"},
+                        {"name": eu_name, "size": "1234", "md5": "def"},
+                        {"name": "meta.xml", "size": "100"},
+                    ]
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            elif self.path == f"/download/Test-Part1/{urllib.parse.quote(zip_name, safe='')}":
+                seen_cookies.append(self.headers.get("Cookie", ""))
+                auth = self.headers.get("Authorization", "")
+                if "LOW acc1:sec2" not in auth and "logged-in-sig=sig999" not in self.headers.get("Cookie", ""):
+                    html = b"<html>login required</html>"
+                    self.send_response(403)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(html)))
+                    self.end_headers()
+                    self.wfile.write(html)
+                    return
+                rng = self.headers.get("Range", "")
+                seen_ranges.append(rng)
+                if rng.startswith("bytes="):
+                    spec = rng.split("=", 1)[1]
+                    start_s, end_s = spec.split("-", 1)
+                    start = int(start_s)
+                    end = int(end_s) if end_s else len(zip_bytes) - 1
+                    chunk = zip_bytes[start:end + 1]
+                    self.send_response(206)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{len(zip_bytes)}")
+                    self.send_header("Content-Length", str(len(chunk)))
+                    self.end_headers()
+                    self.wfile.write(chunk)
+                else:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Length", str(len(zip_bytes)))
+                    self.end_headers()
+                    self.wfile.write(zip_bytes)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    def wiping_builder(disc, mode, st, out, progress, cancel, dl_art):
+        # Simulate real convert.build_package wiping store.work before reading disc.path.
+        import shutil
+        shutil.rmtree(st.work, ignore_errors=True)
+        st.work.mkdir(parents=True)
+        assert disc.path.is_file() and disc.game_id == "RMCE01"
+        return fake_builder(disc, mode, st, out, progress, cancel, dl_art)
+
+    with socketserver.TCPServer(("127.0.0.1", 0), Handler) as srv:
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            store.set_archive_settings(enabled=True, items=["Test-Part1"], regions=[])
+            catalog = archive.ArchiveCatalog(store, metadata_base=f"{base}/metadata", download_base=f"{base}/download")
+            q = JobQueue(store, builder=wiping_builder, archive_catalog=catalog)
+
+            # Verify access fails before login
+            found, problems = q.all_discs(wait_archive=True)
+            assert not problems and len(found) == 2
+            mk = next(d for d in found if d.clean_title == "Mario Kart Wii")
+            assert mk.game_id == "RMCE01" and mk.region == "USA"
+            ok, msg = archive.verify_access(store.archive_config(), mk, base_url=f"{base}/download")
+            assert not ok and "Login required" in msg
+
+            # Bad password fails; valid login succeeds & verifies access
+            with pytest.raises(archive.ArchiveAuthError, match="Incorrect password"):
+                archive.login(store, "user@example.com", "wrong", endpoint=f"{base}/xauthn/")
+            assert archive.login(store, "user@example.com", "pw123", endpoint=f"{base}/xauthn/") == "RetroFan"
+            ok, msg = archive.verify_access(store.archive_config(), mk, base_url=f"{base}/download")
+            assert ok and "RetroFan" in msg
+
+            # Region filtering works
+            store.set_archive_settings(regions=["USA"])
+            usa_only, _ = q.all_discs()
+            assert [d.clean_title for d in usa_only] == ["Mario Kart Wii"]
+
+            # Seed partial download to verify HTTP Range resume support
+            (store.downloads / f"{zip_name}.part").write_bytes(zip_bytes[:128])
+            job = q.add(mk.key, "gamepad_cc")
+            wait_for(lambda: job.status == "ready")
+            assert any(r == "bytes=128-" for r in seen_ranges)
+            assert job.game_id == "RMCE01"
+            assert not (store.downloads / zip_name).exists()
+            assert not list(store.downloads.glob("*_src.*"))
+
+            # Verify admin & console APIs expose Archive.org search/games
+            asyncio.run(_archive_api_check(store, q, mk))
+        finally:
+            srv.shutdown()
+
+
+async def _archive_api_check(store, jobs, mk):
+    ours = {"X-WiiBeam": "1"}
+    integration = Integration(store.data / "none", store.data / "ha")
+    async with TestClient(TestServer(web.admin_app(store, jobs, integration, None))) as c:
+        o = await (await c.get("/api/overview")).json()
+        assert o["archive"]["enabled"] and o["archive"]["authenticated"] and o["archive"]["count"] == 2
+        res = await (await c.get("/api/archive/games?q=mario")).json()
+        assert res["total"] == 1 and res["items"][0]["key"] == mk.key
+        v = await (await c.post("/api/archive/verify", headers=ours)).json()
+        assert v["ok"]
+    async with TestClient(TestServer(web.console_app(store, jobs))) as c:
+        r = await c.post("/v1/pair", json={"code": store.new_code()["code"], "name": "WiiU"})
+        auth = {"Authorization": "Bearer " + (await r.text()).strip().split("\t")[1]}
+        lines = (await (await c.get("/v1/games", headers=auth)).text()).strip().splitlines()
+        assert len(lines) == 1 and lines[0].startswith(mk.key + "\tRMCE01\t")
