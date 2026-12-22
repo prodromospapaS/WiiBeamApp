@@ -13,7 +13,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.5.8";
+const std::string APP_VERSION = "0.5.9";
 const std::string SD = "fs:/vol/external01/";
 const std::string FOLDER = "wiibeam";
 const std::string COVERS_DIR = SD + FOLDER + "/covers";
@@ -542,6 +542,17 @@ ui::Result showLibrary() {
             }
             ui::GamePageResult gr = ui::gamePage(displayGame, names, start, isFav, isInst, sdFree, players, synopsis,
                                                  verLabel, (int) variants.size());
+            if (gr.modePickerRequested && !names.empty()) {
+                std::vector<ui::Choice> mChoices;
+                for (auto &mn : names) mChoices.push_back({mn});
+                int pick = ui::list("Controller mode", mChoices, start).index;
+                if (pick >= 0) {
+                    start = pick;
+                    defaultModeKey = modes[pick][0];
+                    try { saveSettings(); } catch (...) {}
+                }
+                continue;
+            }
             if (gr.versionToggled && variants.size() > 1) {
                 std::vector<ui::Choice> vChoices;
                 for (auto &v : variants) {

@@ -53,6 +53,7 @@ struct GamePageResult {
     int mode = -1; // chosen mode, or -1 if backed out
     bool favoriteToggled = false;
     bool versionToggled = false;
+    bool modePickerRequested = false;
 };
 Result library(const std::vector<Game> &games, LibraryState &state);
 GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes, int start,

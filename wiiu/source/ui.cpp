@@ -1252,13 +1252,22 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
                         const std::string &versionLabel, int variantCount) {
     Screen s;
     int mode = std::clamp(start, 0, std::max(0, (int) modes.size() - 1));
-    s.focus = 100;
+    s.focus = 100; // primary action button
 
     std::string cleanSyn = synopsis;
     std::string synLow = lower(cleanSyn);
     if (synLow.find("games database") != std::string::npos || synLow.find("gametdb") != std::string::npos) {
         cleanSyn.clear();
     }
+
+    auto shortMode = [](const std::string &m) -> std::string {
+        if (m == "GamePad as Classic Controller") return "Classic (GamePad)";
+        if (m == "GamePad as Classic Controller, L/R on ZL/ZR") return "Classic (L/R on ZL/ZR)";
+        if (m == "GamePad as Wii Remote (upright)") return "Wii Remote (Upright)";
+        if (m == "GamePad as Wii Remote (sideways)") return "Wii Remote (Sideways)";
+        if (m == "Real Wii Remotes only") return "Wii Remotes only";
+        return m;
+    };
 
     std::vector<std::string> badges;
     if (std::string reg = regionName(game.id); !reg.empty()) badges.push_back(reg);
@@ -1274,10 +1283,12 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
     if (!players.empty()) badges.push_back(players + "P");
     if (isInstalled) badges.push_back("Installed");
 
+    double synScroll = 0;
+
     while (s.begin()) {
         s.title(game.title);
 
-        // Left card: cover art + clean pill badges only (zero overflow)
+        // Left card: cover art + clean pill badges
         SDL_Rect card{44, 112, 336, 524};
         fill(card, PANEL, 20);
         SDL_Rect coverRect{card.x + (card.w - 252) / 2, card.y + 22, 252, 353};
@@ -1302,7 +1313,7 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
             if (py + 34 > card.y + card.h - 10) break;
             int totalW = 0;
             for (size_t i = 0; i < rlist.size(); i++)
-                totalW += textWidth(rlist[i], SMALL) + 22 + (i ? 8 : 0);
+                totalW += textWidth(rlist[i], SMALL) + 22 + (i ? 6 : 0);
             int px = rowX + (maxRowW - totalW) / 2;
             for (const auto &b : rlist) {
                 SDL_Color tc = b == "Installed" ? GOOD : (b == regionName(game.id) ? ACCENT : TEXT);
@@ -1313,95 +1324,112 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
             py += 42;
         }
 
-        // Right top card: Genre, Players, SD space, and real clipped Synopsis
-        SDL_Rect infoCard{404, 112, 832, 210};
-        fill(infoCard, PANEL, 20);
-        text("Details", infoCard.x + 28, infoCard.y + 18, LARGE);
+        // Right unified card: Details (scrollable synopsis) + sleek selector rows + primary actions
+        SDL_Rect mainCard{404, 112, 832, 524};
+        fill(mainCard, PANEL, 20);
+
+        text("Details", mainCard.x + 30, mainCard.y + 20, LARGE);
         if (sdFreeBytes != UINT64_MAX) {
-            middle("SD free: " + sizeText(sdFreeBytes), infoCard.x + infoCard.w - 28, infoCard.y + 34,
-                   SMALL, DIM, Right);
+            int pw = 0;
+            std::string sdTxt = "SD free: " + sizeText(sdFreeBytes);
+            int sw = textWidth(sdTxt, SMALL) + 24;
+            drawPill(mainCard.x + mainCard.w - 30 - sw, mainCard.y + 20, sdTxt, BAR, DIM, pw);
         }
-        fill({infoCard.x + 28, infoCard.y + 58, infoCard.w - 56, 2}, RAISED);
+        fill({mainCard.x + 30, mainCard.y + 64, mainCard.w - 60, 2}, RAISED);
 
-        int iy = infoCard.y + 72;
-        int synReserve = (variantCount > 1 && !versionLabel.empty()) ? 44 : 14;
-        SDL_Rect infoClip{infoCard.x + 24, infoCard.y + 66, infoCard.w - 48, infoCard.h - 66 - synReserve};
-        SDL_RenderSetClipRect(renderer, &infoClip);
-        std::string line1;
-        if (!game.genre.empty()) line1 = game.genre;
-        if (!players.empty()) line1 += (line1.empty() ? "" : "  ·  ") + players + " player" + (players == "1" ? "" : "s");
-        if (!line1.empty()) {
-            SDL_Rect gRect = text(line1, infoCard.x + 28, iy, NORMAL, TEXT, Left, infoCard.w - 56, true);
-            iy = gRect.y + gRect.h + 10;
-        }
-        if (!cleanSyn.empty()) {
-            text(cleanSyn, infoCard.x + 28, iy, SMALL, DIM, Left, infoCard.w - 56, true);
-        } else if (line1.empty()) {
-            text("Ready to download and install to your Wii U Menu.", infoCard.x + 28, iy, NORMAL, DIM, Left,
-                 infoCard.w - 56, true);
-        }
-        SDL_RenderSetClipRect(renderer, nullptr);
-        if (variantCount > 1 && !versionLabel.empty()) {
-            std::string vTxt = "Version: " + versionLabel + "  (" + std::to_string(variantCount) + " available)";
-            middle(vTxt, infoCard.x + 28, infoCard.y + infoCard.h - 24, SMALL, ACCENT, Left, infoCard.w - 56);
+        // Genre + players subtitle
+        int iy = mainCard.y + 78;
+        std::string metaLine;
+        if (!game.genre.empty()) metaLine = game.genre;
+        if (!players.empty()) metaLine += (metaLine.empty() ? "" : "  ·  ") + players + " player" + (players == "1" ? "" : "s");
+        if (!metaLine.empty()) {
+            SDL_Rect gRect = text(metaLine, mainCard.x + 30, iy, NORMAL, TEXT, Left, mainCard.w - 60, true);
+            iy = gRect.y + gRect.h + 12;
         }
 
-        // Right bottom card: Compact 2-column GamePad mode picker + action buttons
-        SDL_Rect ctrlCard{404, 342, 832, 294};
-        fill(ctrlCard, PANEL, 20);
-        text("Controller mode", ctrlCard.x + 28, ctrlCard.y + 16, NORMAL, DIM);
-        fill({ctrlCard.x + 28, ctrlCard.y + 50, ctrlCard.w - 56, 2}, RAISED);
+        // Selector rows reserve height at the bottom of the card
+        const bool hasVersions = variantCount > 1 && !versionLabel.empty();
+        const int selRowH = 50, selGap = 10;
+        const int bottomControlsH = 74 + selRowH + selGap + (hasVersions ? (selRowH + selGap) : 0) + 18;
+        const int synBottom = mainCard.y + mainCard.h - bottomControlsH;
 
-        auto shortMode = [](const std::string &m) -> std::string {
-            if (m == "GamePad as Classic Controller") return "Classic (GamePad)";
-            if (m == "GamePad as Classic Controller, L/R on ZL/ZR") return "Classic (L/R on ZL/ZR)";
-            if (m == "GamePad as Wii Remote (upright)") return "Wii Remote (Upright)";
-            if (m == "GamePad as Wii Remote (sideways)") return "Wii Remote (Sideways)";
-            if (m == "Real Wii Remotes only") return "Wii Remotes only";
-            return m;
+        // Scrollable synopsis region with subtle vertical scrollbar
+        SDL_Rect synArea{mainCard.x + 30, iy, mainCard.w - 76, std::max(40, synBottom - iy)};
+        std::string synToShow = !cleanSyn.empty() ? cleanSyn
+                              : (metaLine.empty() ? "Ready to download and install to your Wii U Menu." : "");
+        if (!synToShow.empty()) {
+            const Label &synLbl = label(synToShow, SMALL, DIM, synArea.w, true);
+            int maxScroll = std::max(0, synLbl.h - synArea.h);
+            SDL_Point startPt{in.startX, in.startY};
+            if (maxScroll > 0 && in.dy && SDL_PointInRect(&startPt, &synArea)) {
+                synScroll -= in.dy;
+            }
+            if (maxScroll > 0) {
+                if (s.pressed(ZL)) synScroll -= 80;
+                if (s.pressed(ZR)) synScroll += 80;
+            }
+            synScroll = std::clamp(synScroll, 0.0, (double) maxScroll);
+
+            SDL_RenderSetClipRect(renderer, &synArea);
+            text(synToShow, synArea.x, synArea.y - (int) synScroll, SMALL, DIM, Left, synArea.w, true);
+            SDL_RenderSetClipRect(renderer, nullptr);
+
+            if (maxScroll > 0) {
+                int trackX = mainCard.x + mainCard.w - 34;
+                fill({trackX, synArea.y, 6, synArea.h}, BAR, 3);
+                int thumbH = std::max(28, synArea.h * synArea.h / synLbl.h);
+                int thumbY = synArea.y + (int) ((synArea.h - thumbH) * (synScroll / maxScroll));
+                fill({trackX, thumbY, 6, thumbH}, ACCENT, 3);
+            }
+        }
+
+        // Subtle divider above selector controls
+        int cy = synBottom + 8;
+        fill({mainCard.x + 30, cy, mainCard.w - 60, 2}, RAISED);
+        cy += 14;
+
+        // Compact dropdown-style selector helper
+        auto selectorRow = [&](int id, const std::string &lbl, const std::string &val, SDL_Color valColor) -> bool {
+            SDL_Rect r{mainCard.x + 30, cy, mainCard.w - 60, selRowH};
+            bool hit = s.item(id, r);
+            if (s.focus == id) fill(grow(r, 3), ACCENT, 14);
+            fill(r, s.focus == id ? RAISED : BAR, 12);
+            middle(lbl, r.x + 20, r.y + r.h / 2, SMALL, DIM, Left);
+            int valMaxW = r.w - 220;
+            middle(val + "  ▾", r.x + r.w - 20, r.y + r.h / 2, NORMAL, valColor, Right, valMaxW);
+            cy += selRowH + selGap;
+            return hit;
         };
-        const int cols = 2, gapX = 12, gapY = 8, rowH = 44;
-        const int colW = (ctrlCard.w - 56 - gapX) / cols;
-        for (int i = 0; i < (int) modes.size(); i++) {
-            int c = i % cols, rw = i / cols;
-            SDL_Rect r{ctrlCard.x + 28 + c * (colW + gapX), ctrlCard.y + 62 + rw * (rowH + gapY), colW, rowH};
-            if (s.item(i, r)) mode = i;
-            if (s.focus == i) fill(grow(r, 3), ACCENT, 14);
-            fill(r, mode == i ? RAISED : BAR, 11);
-            fill({r.x + 14, r.y + 12, 20, 20}, mode == i ? ACCENT : DIM, 10);
-            fill({r.x + 18, r.y + 16, 12, 12}, mode == i ? ACCENT : BAR, 6);
-            middle(shortMode(modes[i]), r.x + 44, r.y + rowH / 2, SMALL, mode == i ? TEXT : DIM, Left, r.w - 56);
+
+        bool modeHit = selectorRow(97, "Controller", modes.empty() ? "Default" : shortMode(modes[mode]), TEXT);
+        bool verHit = false;
+        if (hasVersions) {
+            verHit = selectorRow(98, "Version (" + std::to_string(variantCount) + ")", versionLabel, ACCENT);
         }
 
-        bool verHit = false;
-        if (variantCount > 1) {
-            SDL_Rect verBtn{ctrlCard.x + 28, ctrlCard.y + ctrlCard.h - 74, 175, 56};
-            SDL_Rect favBtn{ctrlCard.x + 215, ctrlCard.y + ctrlCard.h - 74, 175, 56};
-            SDL_Rect goBtn{ctrlCard.x + 402, ctrlCard.y + ctrlCard.h - 74, ctrlCard.w - 430, 56};
-            verHit = s.button(98, verBtn, "Versions (" + std::to_string(variantCount) + ")", false, SMALL) || s.pressed(Y);
-            bool favHit = s.button(99, favBtn, isFavorite ? "Favorited" : "Favorite", false, SMALL) || s.pressed(X);
-            bool go = s.button(100, goBtn, "Prepare and install", true, NORMAL) || s.pressed(PLUS);
-            s.hints({{PLUS, "+", "Install"}, {Y, "Y", "Version"}, {X, "X", isFavorite ? "Unfavorite" : "Favorite"}, {A, "A", "Select"}, {B, "B", "Back"}});
-            bool back = s.pressed(B);
-            s.end();
-            if (verHit) return {-1, false, true};
-            if (favHit) return {-1, true, false};
-            if (back) return {-1, false, false};
-            if (go) return {mode, false, false};
-        } else {
-            SDL_Rect favBtn{ctrlCard.x + 28, ctrlCard.y + ctrlCard.h - 74, 210, 56};
-            SDL_Rect goBtn{ctrlCard.x + 254, ctrlCard.y + ctrlCard.h - 74, ctrlCard.w - 282, 56};
-            bool favHit = s.button(99, favBtn, isFavorite ? "Favorited" : "Favorite", false, NORMAL) || s.pressed(X);
-            bool go = s.button(100, goBtn, "Prepare and install", true, LARGE) || s.pressed(PLUS);
-            s.hints({{PLUS, "+", "Install"}, {X, "X", isFavorite ? "Unfavorite" : "Favorite"}, {A, "A", "Select"}, {B, "B", "Back"}});
-            bool back = s.pressed(B);
-            s.end();
-            if (favHit) return {-1, true, false};
-            if (back) return {-1, false, false};
-            if (go) return {mode, false, false};
-        }
+        // Bottom primary action bar
+        SDL_Rect favBtn{mainCard.x + 30, mainCard.y + mainCard.h - 74, 210, 56};
+        SDL_Rect goBtn{mainCard.x + 254, mainCard.y + mainCard.h - 74, mainCard.w - 284, 56};
+        bool favHit = s.button(99, favBtn, isFavorite ? "Favorited" : "Favorite", false, NORMAL) || s.pressed(X);
+        bool go = s.button(100, goBtn, "Prepare and install", true, LARGE) || s.pressed(PLUS);
+
+        std::vector<Hint> hints{{PLUS, "+", "Install"}};
+        if (hasVersions) hints.push_back({Y, "Y", "Version"});
+        hints.push_back({X, "X", isFavorite ? "Unfavorite" : "Favorite"});
+        hints.push_back({A, "A", "Select"});
+        hints.push_back({B, "B", "Back"});
+        s.hints(hints);
+
+        if (hasVersions && s.pressed(Y)) verHit = true;
+        bool back = s.pressed(B);
+        s.end();
+        if (modeHit) return {-1, false, false, true};
+        if (verHit) return {-1, false, true, false};
+        if (favHit) return {-1, true, false, false};
+        if (back) return {-1, false, false, false};
+        if (go) return {mode, false, false, false};
     }
-    return {-1, false, false};
+    return {-1, false, false, false};
 }
 
 void drawStepBar(int cx, int y, int width, int activeStep) {
