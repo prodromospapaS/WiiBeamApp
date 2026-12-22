@@ -13,7 +13,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.5.14";
+const std::string APP_VERSION = "0.5.15";
 const std::string SD = "fs:/vol/external01/";
 const std::string FOLDER = "wiibeam";
 const std::string COVERS_DIR = SD + FOLDER + "/covers";
@@ -719,6 +719,7 @@ ui::Result showSettings() {
                                  {"Turn off when done",
                                   shutdownWhenDone ? "On — shuts down the Wii U after installing"
                                                    : "Off — stay on after installing"},
+                                 {"LAN speed test", "Measure raw network speed from server (no SD write)"},
                                  {"Version", verDetail}},
                                 at, ui::SettingsTab);
         at = r.focus;
@@ -739,6 +740,21 @@ ui::Result showSettings() {
         if (r.index == 5) {
             shutdownWhenDone = !shutdownWhenDone;
             try { saveSettings(); } catch (...) {}
+        }
+        if (r.index == 6) {
+            double mbps = 0;
+            if (attempt("LAN speed test", [&] {
+                    ui::work("Testing LAN speed", [&] {
+                        mbps = server.speedTest([&](uint64_t now, uint64_t tot) {
+                            ui::report("Downloading 16 MB into memory (no SD write)...", now, tot);
+                            return !ui::cancelled();
+                        });
+                    });
+                })) {
+                char msg[96];
+                snprintf(msg, sizeof msg, "Raw LAN speed (no SD card): %.2f MB/s", mbps);
+                ui::message("LAN speed test", msg);
+            }
         }
     }
     return {};

@@ -34,6 +34,8 @@ public:
     // Resumes a partial file and checks size and SHA-256 at the end.
     void download(const std::string &path, const std::string &file, uint64_t size, const std::string &sha256,
                   const Tick &tick);
+    // Download /v1/speedtest into memory (no SD card write) and return MB/s.
+    double speedTest(const Tick &tick);
 
 private:
     Rows request(const char *method, const std::string &path, const std::string *body);

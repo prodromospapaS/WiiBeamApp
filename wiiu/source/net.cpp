@@ -446,3 +446,25 @@ void Server::download(const std::string &path, const std::string &file, uint64_t
         }
     }
 }
+
+double Server::speedTest(const Tick &tick) {
+    struct Discard {
+        uint64_t bytes = 0;
+    } disc;
+    Request r(url + "/speedtest", "");
+    r.tick = &tick;
+    r.total = 16ULL * 1024 * 1024;
+    curl_easy_setopt(r.c, CURLOPT_BUFFERSIZE, 128L * 1024);
+    curl_easy_setopt(r.c, CURLOPT_WRITEDATA, &disc);
+    curl_easy_setopt(r.c, CURLOPT_WRITEFUNCTION, +[](char *, size_t, size_t n, void *self) -> size_t {
+        static_cast<Discard *>(self)->bytes += n;
+        return n;
+    });
+    Uint64 t0 = SDL_GetTicks64();
+    long status = r.perform();
+    Uint64 ms = SDL_GetTicks64() - t0;
+    if (status != 200 || disc.bytes == 0 || ms == 0) {
+        throw Error("Speed test failed (HTTP " + std::to_string(status) + ").");
+    }
+    return (double) disc.bytes / ((double) ms / 1000.0) / (1024.0 * 1024.0);
+}
