@@ -13,7 +13,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.5.12";
+const std::string APP_VERSION = "0.5.13";
 const std::string SD = "fs:/vol/external01/";
 const std::string FOLDER = "wiibeam";
 const std::string COVERS_DIR = SD + FOLDER + "/covers";
@@ -319,21 +319,25 @@ using Job = std::vector<std::string>;
 enum { ID, STATUS, PERCENT, GAME, NAME, DETAIL, JOB_COLUMNS };
 
 void downloadFiles(const Job &job, const Rows &files, const std::string &folder, uint64_t total) {
-    Uint64 started = 0;
-    uint64_t startedAt = 0, done = 0;
+    Uint64 winStart = 0;
+    uint64_t winBytes = 0, bps = 0, done = 0;
     for (auto &f : files) {
         uint64_t size = strtoull(f[1].c_str(), nullptr, 10);
         server.download("/jobs/" + job[ID] + "/files/" + encodePath(f[0]), folder + "/" + f[0], size, f[2],
                         [&](uint64_t now, uint64_t) {
                             uint64_t at = done + now;
-                            if (!started || at < startedAt) {
-                                started = SDL_GetTicks64();
-                                startedAt = at;
+                            Uint64 t = SDL_GetTicks64();
+                            if (!winStart || at < winBytes) {
+                                winStart = t;
+                                winBytes = at;
+                                bps = 0;
+                            } else if (t - winStart >= 3000) {
+                                bps = (at - winBytes) * 1000 / (t - winStart);
+                                winStart = t;
+                                winBytes = at;
                             }
-                            uint64_t seconds = (SDL_GetTicks64() - started) / 1000;
                             std::string text = job[NAME] + "\n" + mb(at) + " of " + mb(total);
-                            if (seconds > 5) {
-                                uint64_t bps = (at - startedAt) / seconds;
+                            if (bps > 0) {
                                 text += "  (" + mb(bps) + "/s";
                                 if (total > at) {
                                     std::string eta = formatEta(total - at, bps);

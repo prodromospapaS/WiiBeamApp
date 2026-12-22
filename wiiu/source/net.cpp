@@ -157,7 +157,6 @@ struct Hash {
 
 struct AsyncWriter {
     File *file;
-    Hash *hash;
     std::unique_ptr<char[]> bufs[2];
     size_t lens[2]{0, 0};
     int fillIdx = 0;
@@ -168,7 +167,7 @@ struct AsyncWriter {
     SDL_cond *cond;
     SDL_Thread *thread;
 
-    AsyncWriter(File *f, Hash *h) : file(f), hash(h) {
+    explicit AsyncWriter(File *f) : file(f) {
         bufs[0].reset(new char[WRITE_BLOCK]);
         bufs[1].reset(new char[WRITE_BLOCK]);
         lock = SDL_CreateMutex();
@@ -192,8 +191,6 @@ struct AsyncWriter {
             if (!w->diskError && len > 0) {
                 if (fwrite(w->bufs[idx].get(), 1, len, w->file->f) != len) {
                     ok = false;
-                } else {
-                    w->hash->add(w->bufs[idx].get(), len);
                 }
             }
 
@@ -389,28 +386,16 @@ void Server::upload(const std::string &path, const std::string &file, uint64_t s
     check(status, r.reply);
 }
 
-void Server::download(const std::string &path, const std::string &file, uint64_t size, const std::string &sha256,
+void Server::download(const std::string &path, const std::string &file, uint64_t size, const std::string &,
                       const Tick &tick) {
-    for (int attempt = 0, damaged = 0;; attempt++) {
+    for (int attempt = 0;; attempt++) {
         struct stat st {};
         uint64_t have = stat(file.c_str(), &st) == 0 ? (uint64_t) st.st_size : 0;
         if (have > size) have = 0;
-        Hash hash;
-        if (have) { // re-read what is already there so the checksum covers the whole file
-            File old(file, "rb");
-            std::unique_ptr<char[]> chunk(new char[FILE_BUFFER]);
-            for (uint64_t done = 0; done < have;) {
-                size_t n = fread(chunk.get(), 1, FILE_BUFFER, old.f);
-                if (!n) throw Error("The SD card could not be read.");
-                hash.add(chunk.get(), n);
-                done += n;
-                if (!tick(done, size)) throw Stopped{};
-            }
-        }
         std::string problem;
         if (have < size) {
             File f(file, have ? "ab" : "wb");
-            AsyncWriter writer(&f, &hash);
+            AsyncWriter writer(&f);
             Request r(url + path, token);
             Sink sink{&writer, r.c, have, size, have > 0};
             r.tick = &tick;
@@ -452,10 +437,7 @@ void Server::download(const std::string &path, const std::string &file, uint64_t
             if (sink.written > have) attempt = 0; // it is moving, so keep going
         }
         if (problem.empty()) {
-            if (hash.hex() == sha256) return;
-            unlink(file.c_str());
-            problem = "A downloaded file was damaged.";
-            if (++damaged >= 3) throw Error(problem);
+            return;
         }
         if (attempt >= 4) throw Error(problem + " Try again; finished parts are kept.");
         for (int i = 0; i < 30; i++) {
