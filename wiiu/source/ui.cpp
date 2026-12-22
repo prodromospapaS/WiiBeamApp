@@ -752,7 +752,7 @@ bool keyboard(const std::string &title, const std::string &hint, std::string &va
 
 #ifdef __WIIU__
 namespace {
-constexpr int CAM_SURFACES = 2;
+constexpr int CAM_SURFACES = 4;
 
 struct CamState {
     CAMHandle handle = -1;
@@ -762,6 +762,9 @@ struct CamState {
     bool hasFrame = false;
     bool detached = false;
     bool stopping = false;
+    std::atomic<uint32_t> cbCount{0};
+    std::atomic<uint32_t> failCount{0};
+    std::atomic<int> lastSubmitErr{0};
 };
 CamState gCam;
 
@@ -772,9 +775,12 @@ void camEventCallback(CAMEventData *ev) {
         return;
     }
     if (ev->eventType != CAMERA_DECODE_DONE) return;
+    gCam.cbCount.fetch_add(1);
     void *buf = ev->decode.surfaceBuffer;
     if (!buf) return;
-    if (!ev->decode.failed && !gCam.stopping && gCam.lock && gCam.latestY) {
+    if (ev->decode.failed) {
+        gCam.failCount.fetch_add(1);
+    } else if (!gCam.stopping && gCam.lock && gCam.latestY) {
         DCInvalidateRange(buf, CAMERA_YUV_BUFFER_SIZE);
         SDL_LockMutex(gCam.lock);
         const auto *src = static_cast<const uint8_t *>(buf);
@@ -788,7 +794,8 @@ void camEventCallback(CAMEventData *ev) {
         for (auto &s : gCam.surfaces) {
             if (s.surfaceBuffer == buf) {
                 DCInvalidateRange(buf, CAMERA_YUV_BUFFER_SIZE);
-                CAMSubmitTargetSurface(gCam.handle, &s);
+                CAMError se = CAMSubmitTargetSurface(gCam.handle, &s);
+                if (se != CAMERA_ERROR_OK) gCam.lastSubmitErr.store(se);
                 break;
             }
         }
@@ -829,13 +836,20 @@ bool decodeQrFrame(struct quirc *qr, const uint8_t *frameY, bool flipX, std::str
 } // namespace
 
 bool scanQr(const std::string &title, const std::string &hint, std::string &outText) {
-    gCam = CamState{};
+    gCam.handle = -1;
     gCam.lock = SDL_CreateMutex();
     gCam.latestY = static_cast<uint8_t *>(std::calloc(CAMERA_WIDTH * CAMERA_HEIGHT, 1));
+    gCam.hasFrame = false;
+    gCam.detached = false;
+    gCam.stopping = false;
+    gCam.cbCount.store(0);
+    gCam.failCount.store(0);
+    gCam.lastSubmitErr.store(0);
     if (!gCam.lock || !gCam.latestY) {
         if (gCam.lock) SDL_DestroyMutex(gCam.lock);
         std::free(gCam.latestY);
-        gCam = CamState{};
+        gCam.lock = nullptr;
+        gCam.latestY = nullptr;
         message("Camera", "Out of memory starting the GamePad camera.");
         return false;
     }
@@ -853,7 +867,8 @@ bool scanQr(const std::string &title, const std::string &hint, std::string &outT
     if (memReq <= 0) {
         SDL_DestroyMutex(gCam.lock);
         std::free(gCam.latestY);
-        gCam = CamState{};
+        gCam.lock = nullptr;
+        gCam.latestY = nullptr;
         message("Camera", "Could not query GamePad camera memory.");
         return false;
     }
@@ -879,7 +894,8 @@ bool scanQr(const std::string &title, const std::string &hint, std::string &outT
         if (workMem) MEMFreeToDefaultHeap(workMem);
         SDL_DestroyMutex(gCam.lock);
         std::free(gCam.latestY);
-        gCam = CamState{};
+        gCam.lock = nullptr;
+        gCam.latestY = nullptr;
         message("Camera", "Could not allocate memory for the GamePad camera.");
         return false;
     }
@@ -893,8 +909,23 @@ bool scanQr(const std::string &title, const std::string &hint, std::string &outT
         MEMFreeToDefaultHeap(workMem);
         SDL_DestroyMutex(gCam.lock);
         std::free(gCam.latestY);
-        gCam = CamState{};
+        gCam.lock = nullptr;
+        gCam.latestY = nullptr;
         message("Camera", "The GamePad front camera could not be opened (" + std::to_string(err) + ").");
+        return false;
+    }
+
+    CAMError openErr = CAMOpen(gCam.handle);
+    if (openErr != CAMERA_ERROR_OK) {
+        CAMExit(gCam.handle);
+        gCam.handle = -1;
+        for (auto *p : surfBufs) MEMFreeToDefaultHeap(p);
+        MEMFreeToDefaultHeap(workMem);
+        SDL_DestroyMutex(gCam.lock);
+        std::free(gCam.latestY);
+        gCam.lock = nullptr;
+        gCam.latestY = nullptr;
+        message("Camera", "Could not start capturing from the GamePad front camera (" + std::to_string(openErr) + ").");
         return false;
     }
 
@@ -907,17 +938,8 @@ bool scanQr(const std::string &title, const std::string &hint, std::string &outT
         gCam.surfaces[i].alignment = CAMERA_YUV_BUFFER_ALIGNMENT;
         gCam.surfaces[i].tileMode = 0;
         gCam.surfaces[i].pixelFormat = 0;
-        CAMSubmitTargetSurface(gCam.handle, &gCam.surfaces[i]);
-    }
-    if (CAMOpen(gCam.handle) != CAMERA_ERROR_OK) {
-        CAMExit(gCam.handle);
-        for (auto *p : surfBufs) MEMFreeToDefaultHeap(p);
-        MEMFreeToDefaultHeap(workMem);
-        SDL_DestroyMutex(gCam.lock);
-        std::free(gCam.latestY);
-        gCam = CamState{};
-        message("Camera", "Could not start capturing from the GamePad front camera.");
-        return false;
+        CAMError se = CAMSubmitTargetSurface(gCam.handle, &gCam.surfaces[i]);
+        if (se != CAMERA_ERROR_OK) gCam.lastSubmitErr.store(se);
     }
 
     struct quirc *qr = quirc_new();
@@ -970,7 +992,11 @@ bool scanQr(const std::string &title, const std::string &hint, std::string &outT
         if (previewTex && gotAnyFrame) {
             SDL_RenderCopyEx(renderer, previewTex, nullptr, &box, 0.0, nullptr, SDL_FLIP_HORIZONTAL);
         } else {
-            middle("Starting camera...", box.x + box.w / 2, box.y + box.h / 2, NORMAL, DIM, Center);
+            middle("Starting camera...", box.x + box.w / 2, box.y + box.h / 2 - 14, NORMAL, DIM, Center);
+            std::string diag = "cb=" + std::to_string(gCam.cbCount.load()) +
+                               " fail=" + std::to_string(gCam.failCount.load()) +
+                               " err=" + std::to_string(gCam.lastSubmitErr.load());
+            middle(diag, box.x + box.w / 2, box.y + box.h / 2 + 24, SMALL, DIM, Center);
         }
 
         // Targeting corner brackets
@@ -1000,6 +1026,7 @@ bool scanQr(const std::string &title, const std::string &hint, std::string &outT
     CAMClose(gCam.handle);
     SDL_Delay(50);
     CAMExit(gCam.handle);
+    gCam.handle = -1;
     if (previewTex) SDL_DestroyTexture(previewTex);
     if (qr) quirc_destroy(qr);
     std::free(frameY);
@@ -1008,7 +1035,8 @@ bool scanQr(const std::string &title, const std::string &hint, std::string &outT
     MEMFreeToDefaultHeap(workMem);
     SDL_DestroyMutex(gCam.lock);
     std::free(gCam.latestY);
-    gCam = CamState{};
+    gCam.lock = nullptr;
+    gCam.latestY = nullptr;
 
     if (found) {
         outText = decoded;
