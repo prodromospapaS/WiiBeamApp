@@ -25,9 +25,8 @@ WiiBeam does not include games, base titles or console keys.
 2. Open the menu in the top right, choose **Repositories**, and add
    `https://github.com/prodromospapaS/WiiBeamApp`
 3. Install **WiiBeam** and start it. The first install builds the app on your machine and can take several minutes.
-4. Open WiiBeam from the sidebar and press **Install integration**, then restart Home Assistant.
-5. Under **Settings > Devices & services**, accept **WiiBeam**. If it is not listed, choose **Add integration** and
-   search for WiiBeam. The host is the app's hostname (shown on its info page) and the port is `8098`.
+4. Open WiiBeam from the sidebar and press **Install integration**, then **restart Home Assistant** (*Developer Tools → Restart*).
+5. Go to **Settings > Devices & services** and accept **WiiBeam** under **Discovered**. If it is not listed, click **+ Add integration**, search for **WiiBeam**, enter the add-on's hostname (shown on its Info page), and port `8098`. *(The Wii U app will say "WiiBeam was not found at this address" until this integration is added.)*
 
 The **WiiBeam** integration page displays your **Home network address**, **Remote address**, and **App host** as diagnostic sensors.
 
