@@ -17,12 +17,19 @@ select,input[type=text],input[type=email],input[type=password],input[type=url],i
 .box{border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px}
 details{margin-top:8px}summary{cursor:pointer;color:var(--accent);font-size:14px}
 .chips{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}.chips label{display:inline-flex;align-items:center;gap:4px;font-size:14px}
-ol{padding-left:22px;margin:0}li{margin-bottom:12px}progress{width:100%;accent-color:var(--accent)}
+.thumb{width:34px;height:48px;border-radius:4px;object-fit:cover;background:var(--line);flex:0 0 34px}
+.steps{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;margin:6px 0 4px;color:var(--dim)}
+.steps .done{color:var(--ok);font-weight:600}.steps .active{color:var(--accent);font-weight:600}
+.steps .sep{opacity:.45}
+.pill{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:99px;background:var(--line);color:var(--dim)}
+.pill.ok{background:rgba(27,122,61,.14);color:var(--ok)}.pill.run{background:rgba(0,121,163,.14);color:var(--accent)}.pill.bad{background:rgba(179,38,30,.14);color:var(--bad)}
+.setup-head{display:flex;align-items:center;gap:10px;justify-content:space-between}
+ol{padding-left:22px;margin:0}li{margin-bottom:12px}progress{width:100%;height:6px;accent-color:var(--accent)}
 #code{font:600 34px/1.2 ui-monospace,monospace;letter-spacing:.12em}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 </style></head><body><main>
 <h1>WiiBeam</h1><p id="error" class="bad" role="alert"></p>
-<section><h2>Setup</h2><ol id="setup"></ol></section>
+<section id="setupCard"><div class="setup-head"><h2 style="margin:0">Setup</h2><span id="setupSummary" class="dim"></span><button id="toggleSetup" class="plain" style="display:none;padding:4px 10px;font-size:13px"></button></div><ol id="setup" style="margin-top:12px"></ol></section>
 <section><h2>Archive.org Redump Catalog</h2>
 <div class="bar">
  <label><input type="checkbox" id="archEnabled"> Enable Archive.org catalog</label>
@@ -62,7 +69,7 @@ ol{padding-left:22px;margin:0}li{margin-bottom:12px}progress{width:100%;accent-c
 <p class="dim" id="foot"></p></main>
 <script>
 const $=id=>document.getElementById(id);
-let state,chosen={},code="",codeEnds=0,drawn={},archPage=0,archSig="",archItemsSig="",archTimer=0,archData={total:0,regions:[],genres:[],items:[]};
+let state,chosen={},code="",codeEnds=0,drawn={},setupExpanded=false,archPage=0,archSig="",archItemsSig="",archTimer=0,archData={total:0,regions:[],genres:[],items:[]};
 const PAGE_SIZE=50;
 const COMMON_REGIONS=["USA","Europe","Japan","Korea","Australia","World","Germany","France","Spain","Italy","Netherlands","Scandinavia"];
 const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
@@ -104,7 +111,9 @@ function renderArchiveList(){
     ...Object.entries(s.modes).map(([v,t])=>el("option",{value:v},t)));
    pick.value=chosen[g.key]||"gamepad_cc";
    const meta=[g.region,g.game_id,g.size?size(g.size):"",g.genre].filter(Boolean).join(" · ");
+   const thumb=g.game_id?el("img",{className:"thumb",src:"api/covers/"+encodeURIComponent(g.game_id),alt:"",loading:"lazy",onerror:e=>e.target.style.visibility="hidden"}):el("div",{className:"thumb"});
    return el("div",{className:"row"},
+    thumb,
     el("div",{className:"grow"},g.title,el("div",{className:"dim"},meta)),
     pick,
     el("button",{disabled:!ready,onclick:act(()=>api("jobs","POST",JSON.stringify({game:g.key,mode:pick.value})))},"Convert"));
@@ -177,6 +186,13 @@ function renderArchive(){
 
 function render(){const s=state,left=Math.max(0,Math.ceil((codeEnds-Date.now())/60000));
  if(code&&Date.now()>codeEnds)code="";
+ const allDone=s.remote_ready&&s.consoles.length>0&&s.base&&s.keys;
+ const showSetup=!allDone||setupExpanded;
+ $("setup").style.display=showSetup?"":"none";
+ $("toggleSetup").style.display=allDone?"":"none";
+ $("toggleSetup").textContent=showSetup?"Hide":"Show";
+ $("setupSummary").textContent=allDone&&!showSetup?"Ready · Wii U paired":"";
+ $("setupSummary").className=allDone&&!showSetup?"ok":"dim";
  const directAddr=s.local_url||(/\.ui\.nabu\.casa$/i.test(location.hostname)?"http://<home-assistant-ip>:8123":location.origin);
  const qrPayload=code&&directAddr.indexOf("<")<0?("wiibeam|"+directAddr+"|"+code):(directAddr.indexOf("<")<0?directAddr:"");
  draw("setup",[s.integration,s.remote_ready,s.consoles.length>0,s.base,s.keys,code,left,directAddr,qrPayload],()=>[
@@ -196,14 +212,27 @@ function render(){const s=state,left=Math.max(0,Math.ceil((codeEnds-Date.now())/
     el("button",{disabled:!(s.base&&s.keys),onclick:act(()=>api("jobs","POST",JSON.stringify({game:g.key,mode:pick.value})))},"Convert"))}),
   ...s.problems.map(p=>el("p",{className:"bad"},p)),...(s.games.length?[]:[el("p",{className:"dim"},"No local games yet.")])]);
  if(document.activeElement!==$("remote")&&$("remote").value!==(s.remote_library||""))$("remote").value=s.remote_library||"";
- draw("jobs",s.jobs,()=>s.jobs.length?s.jobs.map(j=>el("div",{className:"row"},el("div",{className:"grow"},j.title,
-   el("div",{className:j.status==="failed"?"bad":"dim"},j.detail+(j.status==="ready"?" · "+size(j.size):"")),...(j.status==="running"?[el("progress",{value:j.progress,ariaLabel:"Conversion progress"})]:[])),
-   el("button",{className:"plain",onclick:act(()=>api("jobs/"+j.id,"DELETE"))},j.status==="running"||j.status==="queued"?"Cancel":"Remove"))):[el("p",{className:"dim"},"Nothing is converting.")]);
+ draw("jobs",s.jobs,()=>s.jobs.length?s.jobs.map(j=>{
+   const labels=["Download","Convert","Pack","Ready"];
+   const activeIdx=j.status==="ready"?3:j.status==="queued"?-1:((j.progress<0.25||/download|extract/i.test(j.detail))?0:j.progress<0.65?1:2);
+   const pillCls=j.status==="ready"?"pill ok":j.status==="failed"?"pill bad":j.status==="running"?"pill run":"pill";
+   const pillTxt=j.status==="ready"?"Ready":j.status==="failed"?"Failed":j.status==="running"?"Working":"Queued";
+   const stepRow=j.status==="failed"?[]:[el("div",{className:"steps"},...labels.flatMap((lbl,i)=>{
+     const cls=i<activeIdx?"done":(i===activeIdx?"active":"");
+     return i?[el("span",{className:"sep"},"›"),el("span",{className:cls},lbl)]:[el("span",{className:cls},lbl)];
+   }))];
+   return el("div",{className:"row"},el("div",{className:"grow"},
+     el("div",{style:"display:flex;gap:8px;align-items:center;flex-wrap:wrap"},el("b",{},j.title),el("span",{className:pillCls},pillTxt)),
+     ...stepRow,
+     el("div",{className:j.status==="failed"?"bad":"dim"},j.detail+(j.status==="ready"?" · "+size(j.size):"")),
+     ...(j.status==="running"?[el("progress",{value:j.progress,max:1,ariaLabel:"Conversion progress"})]:[])),
+     el("button",{className:"plain",onclick:act(()=>api("jobs/"+j.id,"DELETE"))},j.status==="running"||j.status==="queued"?"Cancel":"Remove"))}):[el("p",{className:"dim"},"Nothing is converting.")]);
  draw("consoles",s.consoles,()=>s.consoles.length?s.consoles.map(c=>el("div",{className:"row"},el("div",{className:"grow"},c.name,
    el("div",{className:"dim"},c.seen?"Last seen "+new Date(c.seen*1000).toLocaleString():"Not used yet")),
    el("button",{className:"plain",onclick:act(()=>api("consoles/"+c.id,"DELETE"))},"Unpair"))):[el("p",{className:"dim"},"No consoles are paired.")]);
  $("foot").textContent="WiiBeam "+s.version+" · "+size(s.free)+" free"}
 
+$("toggleSetup").onclick=()=>{setupExpanded=!setupExpanded;render()};
 $("archEnabled").onchange=act(()=>api("archive/config","POST",JSON.stringify({enabled:$("archEnabled").checked})));
 $("archRefresh").onclick=act(async()=>{$("archMeta").textContent="Refreshing...";await api("archive/refresh","POST")});
 $("archSaveSettings").onclick=act(async()=>{

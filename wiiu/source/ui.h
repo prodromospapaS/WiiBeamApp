@@ -56,6 +56,6 @@ void stopCovers(); // before the network is shut down
 // A progress screen appears if it takes more than a moment. An empty stopLabel means it cannot be stopped.
 void work(const std::string &title, const std::function<void()> &action, const std::string &stopLabel = "Stop",
           const std::string &coverId = "");
-void report(const std::string &text, uint64_t done = 0, uint64_t total = 0); // called from inside work
+void report(const std::string &text, uint64_t done = 0, uint64_t total = 0, int step = -1); // called from inside work
 bool cancelled();                                                           // called from inside work
 } // namespace ui

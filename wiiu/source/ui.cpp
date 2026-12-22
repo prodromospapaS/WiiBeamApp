@@ -560,6 +560,7 @@ struct {
     SDL_mutex *lock;
     std::string text;
     uint64_t done = 0, total = 0;
+    int step = -1;
     std::atomic<bool> cancel{false}, finished{false};
     std::exception_ptr error;
     const std::function<void()> *action = nullptr;
@@ -1324,11 +1325,37 @@ int gamePage(const Game &game, const std::vector<std::string> &modes, int start)
     return -1;
 }
 
-void report(const std::string &text, uint64_t done, uint64_t total) {
+void drawStepBar(int cx, int y, int width, int activeStep) {
+    static const char *STEPS[] = {"Download", "Convert", "Pack", "Transfer", "Install"};
+    constexpr int N = 5;
+    int span = width - 90;
+    int startX = cx - span / 2;
+    int stepW = span / (N - 1);
+    for (int i = 0; i < N - 1; i++) {
+        SDL_Color lineCol = (i < activeStep) ? GOOD : TRACK;
+        fill({startX + i * stepW, y - 2, stepW, 4}, lineCol, 2);
+    }
+    for (int i = 0; i < N; i++) {
+        int dx = startX + i * stepW;
+        if (i < activeStep) {
+            fill({dx - 8, y - 8, 16, 16}, GOOD, 8);
+        } else if (i == activeStep) {
+            fill({dx - 12, y - 12, 24, 24}, {ACCENT.r, ACCENT.g, ACCENT.b, 80}, 12);
+            fill({dx - 8, y - 8, 16, 16}, ACCENT, 8);
+        } else {
+            fill({dx - 7, y - 7, 14, 14}, TRACK, 7);
+        }
+        SDL_Color tc = i < activeStep ? GOOD : (i == activeStep ? TEXT : DIM);
+        middle(STEPS[i], dx, y + 26, SMALL, tc, Center);
+    }
+}
+
+void report(const std::string &text, uint64_t done, uint64_t total, int step) {
     SDL_LockMutex(job.lock);
     job.text = text;
     job.done = done;
     job.total = total;
+    job.step = step;
     SDL_UnlockMutex(job.lock);
 }
 
@@ -1339,7 +1366,7 @@ void work(const std::string &title, const std::function<void()> &action, const s
     job.finished = false;
     job.error = nullptr;
     job.action = &action;
-    report("");
+    report("", 0, 0, -1);
     SDL_Thread *thread = SDL_CreateThreadWithStackSize(runJob, "work", 512 * 1024, nullptr);
     if (!thread) throw std::runtime_error("The console is out of memory.");
     const Uint32 began = SDL_GetTicks();
@@ -1357,22 +1384,29 @@ void work(const std::string &title, const std::function<void()> &action, const s
         SDL_LockMutex(job.lock);
         std::string body = job.text;
         uint64_t done = job.done, total = job.total;
+        int activeStep = job.step;
         SDL_UnlockMutex(job.lock);
         s.title(title);
         int x = W / 2, width = 900;
         if (!coverId.empty()) {
-            drawCover(coverId, "", {90, 150, 300, 420});
-            x = 820;
+            SDL_Rect cr{84, 150, 290, 406};
+            fill(grow(cr, 4), PANEL, 14);
+            drawCover(coverId, "", cr);
+            x = 816;
             width = 740;
         }
+        int barY = activeStep >= 0 ? 320 : 290;
+        if (activeStep >= 0) {
+            drawStepBar(x, 188, width, activeStep);
+        }
         if (total) {
-            middle(std::to_string(std::min(done, total) * 100 / total) + "%", x, 240, TITLE, TEXT, Center);
-            bar({x - width / 2, 290, width, 26}, (double) done / (double) total);
+            middle(std::to_string(std::min(done, total) * 100 / total) + "%", x, barY - 52, TITLE, TEXT, Center);
+            bar({x - width / 2, barY, width, 20}, (double) done / (double) total);
         } else {
-            spinner(x, 260);
+            spinner(x, barY - 12);
         }
         TTF_SetFontWrappedAlign(fonts[NORMAL], TTF_WRAPPED_ALIGN_CENTER);
-        text(body.empty() ? "Contacting your server..." : body, x, 350, NORMAL, DIM, Center, width, true);
+        text(body.empty() ? "Contacting your server..." : body, x, barY + 52, NORMAL, DIM, Center, width, true);
         TTF_SetFontWrappedAlign(fonts[NORMAL], TTF_WRAPPED_ALIGN_LEFT);
         if (job.cancel) {
             middle("One moment...", x, 590, NORMAL, TEXT, Center);

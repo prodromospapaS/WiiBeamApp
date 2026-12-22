@@ -390,7 +390,8 @@ def admin_app(store: Store, jobs: JobQueue, integration, allow: str | None = ING
     app[STORE], app[JOBS] = store, jobs
     app[ALLOW], app[INTEGRATION] = allow, integration
     app.add_routes([
-        web.get("/", index), web.get("/api/overview", overview), web.get("/api/qr", qr_code), web.post("/api/code", new_code),
+        web.get("/", index), web.get("/api/overview", overview), web.get("/api/qr", qr_code),
+        web.get("/api/covers/{id:[A-Z0-9]{6}}", cover), web.post("/api/code", new_code),
         web.delete("/api/consoles/{id}", console_delete), web.post("/api/integration", install_integration),
         web.post("/api/base-import", base_import),
         web.post("/api/remote-library", set_remote_library),

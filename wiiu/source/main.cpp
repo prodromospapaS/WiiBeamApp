@@ -240,7 +240,7 @@ void downloadFiles(const Job &job, const Rows &files, const std::string &folder,
                             uint64_t seconds = (SDL_GetTicks64() - started) / 1000;
                             std::string text = job[NAME] + "\n" + mb(at) + " of " + mb(total);
                             if (seconds > 5) text += "  (" + mb((at - startedAt) / seconds) + " per second)";
-                            ui::report(text + "\n\nYou can stop and continue later.", at, total);
+                            ui::report(text + "\n\nYou can stop and continue later.", at, total, 3);
                             return !ui::cancelled();
                         });
         done += size;
@@ -297,6 +297,7 @@ void installJob(const Job &job) {
     ui::work(
         "Installing",
         [&] {
+            ui::report("Installing " + name + " to your Wii U...\n\nDo not turn off the console.", 0, 0, 4);
             console::install(rel, usb, name);
             console::removeFolder(folder);
         },
@@ -346,9 +347,14 @@ void watchJob(Job job) {
         [&] {
             while (job[STATUS] != "ready") {
                 if (job[STATUS] == "failed") throw Error(job[DETAIL]);
+                uint64_t pct = strtoull(job[PERCENT].c_str(), nullptr, 10);
+                int step = (pct < 25 || job[DETAIL].find("Download") != std::string::npos ||
+                            job[DETAIL].find("Extract") != std::string::npos)
+                               ? 0
+                               : (pct < 65 ? 1 : 2);
                 ui::report(job[NAME] + "\n" + job[DETAIL] +
                                "\n\nThis runs on your server. You can press B and find it under Downloads later.",
-                           strtoull(job[PERCENT].c_str(), nullptr, 10), 100);
+                           pct, 100, step);
                 for (int i = 0; i < 30; i++) {
                     if (ui::cancelled()) throw Stopped{};
                     SDL_Delay(100);
