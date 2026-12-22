@@ -775,7 +775,7 @@ void camEventCallback(CAMEventData *ev) {
     void *buf = ev->decode.surfaceBuffer;
     if (!buf) return;
     if (!ev->decode.failed && !gCam.stopping && gCam.lock && gCam.latestY) {
-        DCInvalidateRange(buf, CAMERA_PITCH * CAMERA_HEIGHT);
+        DCInvalidateRange(buf, CAMERA_YUV_BUFFER_SIZE);
         SDL_LockMutex(gCam.lock);
         const auto *src = static_cast<const uint8_t *>(buf);
         for (int y = 0; y < CAMERA_HEIGHT; y++) {
@@ -787,6 +787,7 @@ void camEventCallback(CAMEventData *ev) {
     if (!gCam.stopping && gCam.handle >= 0) {
         for (auto &s : gCam.surfaces) {
             if (s.surfaceBuffer == buf) {
+                DCInvalidateRange(buf, CAMERA_YUV_BUFFER_SIZE);
                 CAMSubmitTargetSurface(gCam.handle, &s);
                 break;
             }
@@ -830,7 +831,7 @@ bool decodeQrFrame(struct quirc *qr, const uint8_t *frameY, bool flipX, std::str
 bool scanQr(const std::string &title, const std::string &hint, std::string &outText) {
     gCam = CamState{};
     gCam.lock = SDL_CreateMutex();
-    gCam.latestY = static_cast<uint8_t *>(std::malloc(CAMERA_WIDTH * CAMERA_HEIGHT));
+    gCam.latestY = static_cast<uint8_t *>(std::calloc(CAMERA_WIDTH * CAMERA_HEIGHT, 1));
     if (!gCam.lock || !gCam.latestY) {
         if (gCam.lock) SDL_DestroyMutex(gCam.lock);
         std::free(gCam.latestY);
@@ -846,7 +847,7 @@ bool scanQr(const std::string &title, const std::string &hint, std::string &outT
     setup.eventHandler = camEventCallback;
     setup.mode.forceDrc = FALSE;
     setup.mode.fps = CAMERA_FPS_15;
-    setup.threadAffinity = OS_THREAD_ATTRIB_AFFINITY_CPU1;
+    setup.threadAffinity = OS_THREAD_ATTRIB_AFFINITY_ANY;
 
     int32_t memReq = CAMGetMemReq(&setup.streamInfo);
     if (memReq <= 0) {
@@ -859,9 +860,18 @@ bool scanQr(const std::string &title, const std::string &hint, std::string &outT
     void *workMem = MEMAllocFromDefaultHeapEx(memReq, CAMERA_YUV_BUFFER_ALIGNMENT);
     void *surfBufs[CAM_SURFACES]{};
     bool okMem = workMem != nullptr && CAMCheckMemSegmentation(workMem, memReq) == CAMERA_ERROR_OK;
+    if (okMem) {
+        std::memset(workMem, 0, memReq);
+        DCFlushRange(workMem, memReq);
+    }
     for (int i = 0; i < CAM_SURFACES && okMem; i++) {
         surfBufs[i] = MEMAllocFromDefaultHeapEx(CAMERA_YUV_BUFFER_SIZE, CAMERA_YUV_BUFFER_ALIGNMENT);
         okMem = surfBufs[i] != nullptr && CAMCheckMemSegmentation(surfBufs[i], CAMERA_YUV_BUFFER_SIZE) == CAMERA_ERROR_OK;
+        if (okMem) {
+            std::memset(surfBufs[i], 0, CAMERA_YUV_BUFFER_SIZE);
+            DCFlushRange(surfBufs[i], CAMERA_YUV_BUFFER_SIZE);
+            DCInvalidateRange(surfBufs[i], CAMERA_YUV_BUFFER_SIZE);
+        }
     }
     if (!okMem) {
         for (auto *p : surfBufs)
@@ -914,8 +924,9 @@ bool scanQr(const std::string &title, const std::string &hint, std::string &outT
     bool qrOk = qr && quirc_resize(qr, CAMERA_WIDTH, CAMERA_HEIGHT) == 0;
     SDL_Texture *previewTex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
                                                 CAMERA_WIDTH, CAMERA_HEIGHT);
-    auto *frameY = static_cast<uint8_t *>(std::malloc(CAMERA_WIDTH * CAMERA_HEIGHT));
-    auto *pixels = static_cast<uint32_t *>(std::malloc(CAMERA_WIDTH * CAMERA_HEIGHT * 4));
+    auto *frameY = static_cast<uint8_t *>(std::calloc(CAMERA_WIDTH * CAMERA_HEIGHT, 1));
+    auto *pixels = static_cast<uint32_t *>(std::calloc(CAMERA_WIDTH * CAMERA_HEIGHT, 4));
+    bool gotAnyFrame = false;
 
     bool found = false;
     std::string decoded;
@@ -934,6 +945,7 @@ bool scanQr(const std::string &title, const std::string &hint, std::string &outT
             gotNew = true;
         }
         if (gotNew && pixels && previewTex) {
+            gotAnyFrame = true;
             for (int i = 0; i < CAMERA_WIDTH * CAMERA_HEIGHT; i++) {
                 uint32_t v = frameY[i];
                 pixels[i] = 0xFF000000u | (v << 16) | (v << 8) | v;
@@ -955,7 +967,7 @@ bool scanQr(const std::string &title, const std::string &hint, std::string &outT
         SDL_Rect box{(W - 560) / 2, 166, 560, 420};
         fill(grow(box, 6), found ? GOOD : ACCENT, 16);
         fill(box, DARK, 12);
-        if (previewTex) {
+        if (previewTex && gotAnyFrame) {
             SDL_RenderCopyEx(renderer, previewTex, nullptr, &box, 0.0, nullptr, SDL_FLIP_HORIZONTAL);
         } else {
             middle("Starting camera...", box.x + box.w / 2, box.y + box.h / 2, NORMAL, DIM, Center);

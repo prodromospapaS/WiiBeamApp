@@ -105,7 +105,7 @@ bool setupAddress(std::string &scannedCode) {
         if (method == 0) {
             std::string qr;
             if (!ui::scanQr("Setup 1 of 4: Scan QR code",
-                            "Show the QR code from the WiiBeam page in Home Assistant to the GamePad front camera.", qr))
+                            "Hold the QR code from Home Assistant in front of the GamePad camera.", qr))
                 continue;
             parseQrPayload(qr, address, scannedCode);
         } else if (!ui::keyboard("Setup 1 of 4: Server",
