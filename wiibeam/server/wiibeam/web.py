@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import shutil
+import urllib.request
 from pathlib import Path
 
 from aiohttp import web
@@ -182,15 +183,52 @@ async def index(_):
     return web.FileResponse(HERE / "web/index.html", headers={"Cache-Control": "no-cache"})
 
 
+_local_url_cache: str | None = None
+
+
+def _local_url() -> str:
+    """Return Home Assistant's direct LAN IP URL via Supervisor (never Nabu Casa)."""
+    global _local_url_cache
+    if _local_url_cache is not None:
+        return _local_url_cache
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        return ""
+    try:
+        req = urllib.request.Request(
+            "http://supervisor/network/info",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        with urllib.request.urlopen(req, timeout=3) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        candidates: list[str] = []
+        for iface in (data.get("data") or {}).get("interfaces") or []:
+            for addr in ((iface.get("ipv4") or {}).get("address") or []):
+                ip = str(addr).split("/", 1)[0].strip()
+                if ip and not ip.startswith(("127.", "172.30.", "169.254.")):
+                    if iface.get("primary"):
+                        _local_url_cache = f"http://{ip}:8123"
+                        return _local_url_cache
+                    candidates.append(ip)
+        if candidates:
+            _local_url_cache = f"http://{candidates[0]}:8123"
+            return _local_url_cache
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        log.debug("Could not determine Home Assistant LAN IP: %s", e)
+    return ""
+
+
 async def overview(request):
     store, jobs = request.app[STORE], request.app[JOBS]
     found, problems = await asyncio.to_thread(jobs.local_and_remote_discs)
     if store.archive_config().get("enabled"):
         jobs.archive.trigger_refresh()
+    local_url = await asyncio.to_thread(_local_url)
     return web.json_response({
         "version": __version__, "base": store.base_ready(), "keys": store.keys() is not None,
         "integration": request.app[INTEGRATION].installed(), "remote_ready": request.app[INTEGRATION].current(),
         "remote_library": store.remote_library(), "archive": jobs.archive.status(),
+        "local_url": local_url,
         "consoles": store.consoles(), "games": [d.to_dict() for d in found], "problems": problems,
         "modes": MODES, "jobs": [j.public() for j in jobs.list()], "free": shutil.disk_usage(store.packages).free})
 
