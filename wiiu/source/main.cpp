@@ -9,12 +9,14 @@
 #include <sys/stat.h>
 #ifdef __WIIU__
 #include <coreinit/energysaver.h>
+#include <coreinit/launch.h>
 #endif
 
 namespace {
 const std::string SD = "fs:/vol/external01/";
 const std::string FOLDER = "wiibeam";
 Server server;
+bool shutdownWhenDone = false;
 
 std::string mb(uint64_t n) {
     char s[32];
@@ -305,6 +307,34 @@ void installJob(const Job &job) {
     } catch (...) {
         // The game is installed; a leftover package can be removed on the Downloads page.
     }
+    if (shutdownWhenDone) {
+        bool cancelled = false;
+        try {
+            ui::work(
+                "Installed",
+                [&] {
+                    for (int s = 10; s > 0; s--) {
+                        ui::report(name + " is ready on the Wii U Menu.\n\nTurning off the Wii U in " +
+                                       std::to_string(s) + "s...",
+                                   (uint64_t) (10 - s), 10);
+                        for (int i = 0; i < 10; i++) {
+                            if (ui::cancelled()) throw Stopped{};
+                            SDL_Delay(100);
+                        }
+                    }
+                },
+                "Cancel", job[GAME]);
+        } catch (const Stopped &) {
+            cancelled = true;
+        }
+        if (!cancelled) {
+#ifdef __WIIU__
+            OSShutdown();
+            while (ui::running()) SDL_Delay(100);
+#endif
+            return;
+        }
+    }
     ui::message("Installed",
                 name + " is ready on the Wii U Menu.\n\nTemporary files on your SD card and server were cleaned up.");
 }
@@ -411,7 +441,10 @@ ui::Result showSettings() {
         ui::Result r = ui::list("",
                                 {{"Server", host},
                                  {"Base title", "Copy a different installed Wii title to your server"},
-                                 {"Console keys", "Send the two shared keys to your server again"}},
+                                 {"Console keys", "Send the two shared keys to your server again"},
+                                 {"Turn off when done",
+                                  shutdownWhenDone ? "On — shuts down the Wii U after installing a game"
+                                                   : "Off — stay on after installing a game"}},
                                 at, ui::SettingsTab);
         at = r.focus;
         if (r.tab != ui::NoTab) return r;
@@ -420,6 +453,7 @@ ui::Result showSettings() {
             runSetup();
         if (r.index == 1 && setupBase("")) ui::message("Base title", "New games will use this title.");
         if (r.index == 2 && setupKeys("")) ui::message("Console keys", "Your server has the keys.");
+        if (r.index == 3) shutdownWhenDone = !shutdownWhenDone;
     }
     return {};
 }
