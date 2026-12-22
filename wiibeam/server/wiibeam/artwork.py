@@ -1,8 +1,11 @@
 """Home menu icon and boot screens as the uncompressed TGA files the Wii U expects, and box covers."""
 from __future__ import annotations
 
+import html as html_lib
 import io
+import json
 import logging
+import re
 import textwrap
 import threading
 import urllib.error
@@ -89,3 +92,41 @@ def cover(game_id: str, cache: Path) -> Path | None:
             return png
     missing.touch()
     return None
+
+
+def metadata(game_id: str, cache: Path) -> dict[str, str]:
+    """Fetch and cache short player count and synopsis from GameTDB for a game ID."""
+    cache.mkdir(parents=True, exist_ok=True)
+    meta_file = cache / f"{game_id}.meta.json"
+    if meta_file.exists():
+        try:
+            return json.loads(meta_file.read_text("utf-8"))
+        except (OSError, ValueError):
+            pass
+    url = f"https://www.gametdb.com/Wii/{game_id}"
+    req = urllib.request.Request(url, headers={"User-Agent": "WiiBeam"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            body = r.read(256 * 1024).decode("utf-8", "replace")
+    except OSError:
+        return {"players": "", "synopsis": ""}
+
+    players = ""
+    pm = re.search(r"players[^<]*</td>\s*<td[^>]*>\s*([^<]+)", body, re.I)
+    if pm:
+        players = re.sub(r"\s+", " ", html_lib.unescape(pm.group(1))).strip()[:40]
+
+    synopsis = ""
+    sm = re.search(r'<div[^>]*class=["\']?info["\']?[^>]*>.*?<p[^>]*>(.*?)</p>', body, re.I | re.S)
+    if not sm:
+        sm = re.search(r'<meta[^>]*name=["\']description["\'][^>]*content=["\']([^"\']+)', body, re.I)
+    if sm:
+        cleaned = re.sub(r"<[^>]+>", " ", html_lib.unescape(sm.group(1)))
+        synopsis = re.sub(r"\s+", " ", cleaned).strip()[:280]
+
+    result = {"players": players, "synopsis": synopsis}
+    try:
+        meta_file.write_text(json.dumps(result), "utf-8")
+    except OSError:
+        pass
+    return result

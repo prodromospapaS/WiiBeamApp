@@ -1128,6 +1128,10 @@ Result library(const std::vector<Game> &games, LibraryState &state) {
         std::vector<int> shown;
         std::string wanted = lower(state.search);
         for (int i = 0; i < (int) games.size(); i++) {
+            const std::string favKey = games[i].id.empty() ? games[i].key : games[i].id;
+            if (state.favoritesOnly && state.favorites.find(favKey) == state.favorites.end()) continue;
+            if (state.hideInstalled && !games[i].id.empty() && state.installed.find(games[i].id) != state.installed.end())
+                continue;
             auto genres = split(games[i].genre);
             if (!state.genre.empty() && std::find(genres.begin(), genres.end(), state.genre) == genres.end()) continue;
             if (!state.region.empty() && regionName(games[i].id) != state.region) continue;
@@ -1168,7 +1172,8 @@ Result library(const std::vector<Game> &games, LibraryState &state) {
 
             out.tab = tabBar(s, LibraryTab);
             std::string filter;
-            if (!state.search.empty()) filter = "\"" + state.search + "\"";
+            if (state.favoritesOnly) filter = "Favorites";
+            if (!state.search.empty()) filter += (filter.empty() ? "" : ", ") + std::string("\"") + state.search + "\"";
             if (!state.genre.empty()) filter += (filter.empty() ? "" : ", ") + state.genre;
             if (!state.region.empty()) filter += (filter.empty() ? "" : ", ") + state.region;
             std::string count = std::to_string(shown.size()) + (shown.size() == 1 ? " game" : " games");
@@ -1194,7 +1199,7 @@ Result library(const std::vector<Game> &games, LibraryState &state) {
             s.end();
             if (out.index >= 0 || out.tab != NoTab) return out;
         }
-        if (clear) state.search.clear(), state.genre.clear(), state.region.clear();
+        if (clear) state.search.clear(), state.genre.clear(), state.region.clear(), state.favoritesOnly = false;
         if (search) keyboard("Search", "Part of a game's title or ID. Leave it empty to show every game.", state.search, 40, Mode::Search);
         if (region) {
             std::set<std::string> names;
@@ -1216,15 +1221,16 @@ Result library(const std::vector<Game> &games, LibraryState &state) {
             std::set<std::string> names;
             for (auto &g : games)
                 for (auto &n : split(g.genre)) names.insert(n);
-            std::vector<Choice> choices{{"All genres"}};
-            int at = 0;
+            std::vector<Choice> choices{{"All genres"}, {state.favoritesOnly ? "Favorites (active)" : "Favorites only"}};
+            int at = state.favoritesOnly ? 1 : 0;
             for (auto &n : names) {
-                if (n == state.genre) at = (int) choices.size();
+                if (!state.favoritesOnly && n == state.genre) at = (int) choices.size();
                 choices.push_back({(char) SDL_toupper(n[0]) + n.substr(1)});
             }
-            int pick = list("Genre", choices, at).index;
-            if (pick == 0) state.genre.clear();
-            if (pick > 0) state.genre = *std::next(names.begin(), pick - 1);
+            int pick = list("Filter", choices, at).index;
+            if (pick == 0) state.genre.clear(), state.favoritesOnly = false;
+            if (pick == 1) state.favoritesOnly = !state.favoritesOnly, state.genre.clear();
+            if (pick > 1) state.genre = *std::next(names.begin(), pick - 2), state.favoritesOnly = false;
         }
     }
     return {};
@@ -1238,7 +1244,9 @@ static void drawPill(int x, int y, const std::string &labelText, SDL_Color bg, S
     outW = r.w;
 }
 
-int gamePage(const Game &game, const std::vector<std::string> &modes, int start) {
+GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes, int start,
+                        bool isFavorite, bool isInstalled, uint64_t sdFreeBytes,
+                        const std::string &players, const std::string &synopsis) {
     Screen s;
     int mode = std::clamp(start, 0, std::max(0, (int) modes.size() - 1));
     s.focus = 100;
@@ -1254,27 +1262,27 @@ int gamePage(const Game &game, const std::vector<std::string> &modes, int start)
         }
     }
     if (game.size > 0) badges.push_back(sizeText(game.size));
+    if (isInstalled) badges.push_back("Installed");
 
     while (s.begin()) {
         s.title(game.title);
 
-        // Left info card: cover + pill badges + genre
+        // Left info card: cover + pill badges + genre + players + synopsis
         SDL_Rect card{44, 112, 348, 524};
         fill(card, PANEL, 20);
-        SDL_Rect coverRect{card.x + (card.w - 246) / 2, card.y + 22, 246, 344};
+        SDL_Rect coverRect{card.x + (card.w - 220) / 2, card.y + 18, 220, 308};
         fill(grow(coverRect, 4), RAISED, 12);
         drawCover(game.id, game.title, coverRect, LARGE);
 
-        // Centered metadata pills (wraps cleanly onto 2 rows)
-        int py = coverRect.y + coverRect.h + 18;
-        int rowX = card.x + 20, maxRowW = card.w - 40;
+        int py = coverRect.y + coverRect.h + 14;
+        int rowX = card.x + 16, maxRowW = card.w - 32;
         std::vector<std::vector<std::string>> rows;
         int curW = 0;
         for (const auto &b : badges) {
-            int pw = textWidth(b, SMALL) + 24;
-            if (!rows.empty() && curW + 8 + pw <= maxRowW) {
+            int pw = textWidth(b, SMALL) + 22;
+            if (!rows.empty() && curW + 6 + pw <= maxRowW) {
                 rows.back().push_back(b);
-                curW += 8 + pw;
+                curW += 6 + pw;
             } else {
                 rows.push_back({b});
                 curW = pw;
@@ -1283,29 +1291,43 @@ int gamePage(const Game &game, const std::vector<std::string> &modes, int start)
         for (const auto &rlist : rows) {
             int totalW = 0;
             for (size_t i = 0; i < rlist.size(); i++)
-                totalW += textWidth(rlist[i], SMALL) + 24 + (i ? 8 : 0);
+                totalW += textWidth(rlist[i], SMALL) + 22 + (i ? 6 : 0);
             int px = rowX + (maxRowW - totalW) / 2;
             for (const auto &b : rlist) {
+                SDL_Color tc = b == "Installed" ? GOOD : (b == regionName(game.id) ? ACCENT : TEXT);
                 int w = 0;
-                drawPill(px, py, b, RAISED, b == regionName(game.id) ? ACCENT : TEXT, w);
-                px += w + 8;
+                drawPill(px, py, b, RAISED, tc, w);
+                px += w + 6;
             }
-            py += 42;
+            py += 40;
         }
         if (!game.genre.empty()) {
-            middle(game.genre, card.x + card.w / 2, std::min(py + 16, card.y + card.h - 24), SMALL, DIM, Center,
-                   card.w - 32);
+            middle(game.genre, card.x + card.w / 2, py + 12, SMALL, DIM, Center, card.w - 28);
+            py += 26;
+        }
+        if (!players.empty()) {
+            middle("Players: " + players, card.x + card.w / 2, py + 12, SMALL, DIM, Center, card.w - 28);
+            py += 26;
+        }
+        if (!synopsis.empty() && py + 24 < card.y + card.h) {
+            TTF_SetFontWrappedAlign(fonts[SMALL], TTF_WRAPPED_ALIGN_CENTER);
+            text(synopsis, card.x + card.w / 2, py + 4, SMALL, DIM, Center, card.w - 28, true);
+            TTF_SetFontWrappedAlign(fonts[SMALL], TTF_WRAPPED_ALIGN_LEFT);
         }
 
-        // Right card: controller mode picker + primary action button
+        // Right card: controller mode picker + SD space + Favorite/Install actions
         SDL_Rect rightCard{418, 112, 818, 524};
         fill(rightCard, PANEL, 20);
-        text("How should the GamePad work?", rightCard.x + 30, rightCard.y + 22, LARGE);
-        fill({rightCard.x + 30, rightCard.y + 68, rightCard.w - 60, 2}, RAISED);
+        text("How should the GamePad work?", rightCard.x + 30, rightCard.y + 20, LARGE);
+        if (sdFreeBytes != UINT64_MAX) {
+            middle("SD free: " + sizeText(sdFreeBytes), rightCard.x + rightCard.w - 30, rightCard.y + 38,
+                   SMALL, DIM, Right);
+        }
+        fill({rightCard.x + 30, rightCard.y + 64, rightCard.w - 60, 2}, RAISED);
 
         const int rowH = 52, gap = 8;
         for (int i = 0; i < (int) modes.size(); i++) {
-            SDL_Rect r{rightCard.x + 30, rightCard.y + 84 + i * (rowH + gap), rightCard.w - 60, rowH};
+            SDL_Rect r{rightCard.x + 30, rightCard.y + 80 + i * (rowH + gap), rightCard.w - 60, rowH};
             if (s.item(i, r)) mode = i;
             if (s.focus == i) fill(grow(r, 4), ACCENT, 16);
             fill(r, mode == i ? RAISED : BAR, 12);
@@ -1314,15 +1336,18 @@ int gamePage(const Game &game, const std::vector<std::string> &modes, int start)
             middle(modes[i], r.x + 56, r.y + rowH / 2, NORMAL, mode == i ? TEXT : DIM, Left, r.w - 72);
         }
 
-        SDL_Rect goBtn{rightCard.x + 30, rightCard.y + rightCard.h - 86, rightCard.w - 60, 64};
+        SDL_Rect favBtn{rightCard.x + 30, rightCard.y + rightCard.h - 86, 230, 64};
+        SDL_Rect goBtn{rightCard.x + 276, rightCard.y + rightCard.h - 86, rightCard.w - 306, 64};
+        bool favHit = s.button(99, favBtn, isFavorite ? "Favorited" : "Favorite", false, NORMAL) || s.pressed(X);
         bool go = s.button(100, goBtn, "Prepare and install", true, LARGE) || s.pressed(PLUS);
-        s.hints({{PLUS, "+", "Prepare and install"}, {A, "A", "Select"}, {B, "B", "Back"}});
+        s.hints({{PLUS, "+", "Install"}, {X, "X", isFavorite ? "Unfavorite" : "Favorite"}, {A, "A", "Select"}, {B, "B", "Back"}});
         bool back = s.pressed(B);
         s.end();
-        if (back) return -1;
-        if (go) return mode;
+        if (favHit) return {-1, true};
+        if (back) return {-1, false};
+        if (go) return {mode, false};
     }
-    return -1;
+    return {-1, false};
 }
 
 void drawStepBar(int cx, int y, int width, int activeStep) {

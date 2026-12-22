@@ -13,10 +13,16 @@
 #endif
 
 namespace {
+const std::string APP_VERSION = "0.5.0";
 const std::string SD = "fs:/vol/external01/";
 const std::string FOLDER = "wiibeam";
+const std::string COVERS_DIR = SD + FOLDER + "/covers";
 Server server;
+std::string serverVersion;
 bool shutdownWhenDone = false;
+int defaultTarget = 0; // 0 = ask, 1 = USB, 2 = console memory
+std::string defaultModeKey;
+ui::LibraryState libState;
 
 std::string mb(uint64_t n) {
     char s[32];
@@ -25,10 +31,53 @@ std::string mb(uint64_t n) {
     return s;
 }
 
+std::string formatEta(uint64_t bytesLeft, uint64_t bps) {
+    if (bps == 0) return "";
+    uint64_t secs = bytesLeft / bps;
+    if (secs >= 3600) return std::to_string(secs / 3600) + "h " + std::to_string((secs % 3600) / 60) + "m left";
+    if (secs >= 60) return std::to_string(secs / 60) + "m " + std::to_string(secs % 60) + "s left";
+    return std::to_string(secs) + "s left";
+}
+
+std::string joinSet(const std::set<std::string> &items) {
+    std::string out;
+    for (const auto &s : items) {
+        if (!out.empty()) out += ',';
+        out += s;
+    }
+    return out;
+}
+
+std::set<std::string> splitSet(const std::string &s) {
+    std::set<std::string> out;
+    for (size_t at = 0; at < s.size();) {
+        size_t end = s.find(',', at);
+        if (end == std::string::npos) end = s.size();
+        if (end > at) out.insert(s.substr(at, end - at));
+        at = end + 1;
+    }
+    return out;
+}
+
 void saveSettings() {
     mkdir((SD + FOLDER).c_str(), 0777);
     FILE *f = fopen((SD + FOLDER + "/settings.txt").c_str(), "wb");
-    bool ok = f && fprintf(f, "%s\n%s\n", server.url.c_str(), server.token.c_str()) > 0;
+    bool ok = f && fprintf(f,
+                           "%s\n%s\n"
+                           "shutdown=%d\n"
+                           "target=%d\n"
+                           "mode=%s\n"
+                           "hide_installed=%d\n"
+                           "region=%s\n"
+                           "genre=%s\n"
+                           "favorites=%s\n"
+                           "installed=%s\n",
+                           server.url.c_str(), server.token.c_str(),
+                           shutdownWhenDone ? 1 : 0, defaultTarget, defaultModeKey.c_str(),
+                           libState.hideInstalled ? 1 : 0,
+                           libState.region.c_str(), libState.genre.c_str(),
+                           joinSet(libState.favorites).c_str(),
+                           joinSet(libState.installed).c_str()) > 0;
     if (f) ok = fclose(f) == 0 && ok;
     if (!ok) throw Error("Settings could not be saved to the SD card.");
 }
@@ -37,14 +86,56 @@ bool loadSettings() {
     FILE *f = fopen((SD + FOLDER + "/settings.txt").c_str(), "rb");
     if (!f) return false;
     std::string text;
-    char chunk[512];
+    char chunk[1024];
     for (size_t n; (n = fread(chunk, 1, sizeof chunk, f)) > 0;) text.append(chunk, n);
     fclose(f);
     size_t a = text.find('\n'), b = a == std::string::npos ? a : text.find('\n', a + 1);
     if (b == std::string::npos) return false;
     server.url = text.substr(0, a);
     server.token = text.substr(a + 1, b - a - 1);
+    for (size_t at = b + 1; at < text.size();) {
+        size_t end = text.find('\n', at);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(at, end - at);
+        size_t eq = line.find('=');
+        if (eq != std::string::npos) {
+            std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+            if (k == "shutdown") shutdownWhenDone = v == "1";
+            else if (k == "target") defaultTarget = std::clamp(atoi(v.c_str()), 0, 2);
+            else if (k == "mode") defaultModeKey = v;
+            else if (k == "hide_installed") libState.hideInstalled = v == "1";
+            else if (k == "region") libState.region = v;
+            else if (k == "genre") libState.genre = v;
+            else if (k == "favorites") libState.favorites = splitSet(v);
+            else if (k == "installed") libState.installed = splitSet(v);
+        }
+        at = end + 1;
+    }
     return !server.url.empty() && !server.token.empty();
+}
+
+std::string fetchCoverCached(Server &copy, const std::string &id) {
+    if (id.empty()) return "";
+    const std::string path = COVERS_DIR + "/" + id + ".png";
+    FILE *f = fopen(path.c_str(), "rb");
+    if (f) {
+        std::string data;
+        char buf[4096];
+        for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) data.append(buf, n);
+        fclose(f);
+        if (!data.empty()) return data;
+    }
+    std::string png = copy.picture("/covers/" + encodePath(id));
+    if (!png.empty()) {
+        mkdir((SD + FOLDER).c_str(), 0777);
+        mkdir(COVERS_DIR.c_str(), 0777);
+        FILE *out = fopen(path.c_str(), "wb");
+        if (out) {
+            fwrite(png.data(), 1, png.size(), out);
+            fclose(out);
+        }
+    }
+    return png;
 }
 
 // Runs one request beside the screen.
@@ -196,6 +287,8 @@ bool setupKeys(const std::string &step) {
 bool finishSetup() {
     bool base = false, keys = false;
     if (!attempt("Server", [&] {
+            Rows hello = server.get("/hello");
+            if (!hello.empty() && hello[0].size() >= 2) serverVersion = hello[0][1];
             for (auto &r : ask("WiiBeam", "/status", 2)) {
                 if (r[0] == "base") base = r[1] == "1";
                 if (r[0] == "keys") keys = r[1] == "1";
@@ -205,8 +298,8 @@ bool finishSetup() {
     if (!base && !setupBase("Setup 3 of 4: ")) return false;
     if (!keys && !setupKeys("Setup 4 of 4: ")) return false;
     if (!base || !keys) ui::message("Setup complete", "Your Wii U and server are ready.");
-    Server copy = server; // the cover thread keeps its own
-    ui::setCoverSource([copy](const std::string &id) mutable { return copy.picture("/covers/" + encodePath(id)); });
+    Server copy = server; // the cover threads keep their own
+    ui::setCoverSource([copy](const std::string &id) mutable { return fetchCoverCached(copy, id); });
     return true;
 }
 
@@ -239,7 +332,15 @@ void downloadFiles(const Job &job, const Rows &files, const std::string &folder,
                             }
                             uint64_t seconds = (SDL_GetTicks64() - started) / 1000;
                             std::string text = job[NAME] + "\n" + mb(at) + " of " + mb(total);
-                            if (seconds > 5) text += "  (" + mb((at - startedAt) / seconds) + " per second)";
+                            if (seconds > 5) {
+                                uint64_t bps = (at - startedAt) / seconds;
+                                text += "  (" + mb(bps) + "/s";
+                                if (total > at) {
+                                    std::string eta = formatEta(total - at, bps);
+                                    if (!eta.empty()) text += " · " + eta;
+                                }
+                                text += ")";
+                            }
                             ui::report(text + "\n\nYou can stop and continue later.", at, total, 3);
                             return !ui::cancelled();
                         });
@@ -247,7 +348,7 @@ void downloadFiles(const Job &job, const Rows &files, const std::string &folder,
     }
 }
 
-void installJob(const Job &job) {
+void installJob(const Job &job, bool batchMode = false) {
     const std::string &id = job[ID], &name = job[NAME];
     if (id.empty() || id.find_first_not_of("0123456789abcdef") != std::string::npos)
         throw Error("The server sent an unexpected answer.");
@@ -278,17 +379,21 @@ void installJob(const Job &job) {
 
     bool usb = false;
     const std::string sdNote = sdFree == UINT64_MAX ? "" : " (SD free: " + mb(sdFree) + ")";
-    if (console::usbAttached()) {
+    if (defaultTarget == 1 && console::usbAttached()) {
+        usb = true;
+    } else if (defaultTarget == 2) {
+        usb = false;
+    } else if (console::usbAttached()) {
         int where = ui::list("Where should it be installed?",
                              {{"USB storage", "Needs " + mb(total) + sdNote},
                               {"Console memory", "Needs " + mb(total) + sdNote}})
                         .index;
         if (where < 0) return;
         usb = where == 0;
-    } else if (!ui::confirm("Install " + name,
-                            "No Wii U USB storage was found. Install " + mb(total) + " to console memory?" +
-                                (sdNote.empty() ? "" : "\n" + sdNote.substr(1)),
-                            "Install")) {
+    } else if (!batchMode && !ui::confirm("Install " + name,
+                                          "No Wii U USB storage was found. Install " + mb(total) + " to console memory?" +
+                                              (sdNote.empty() ? "" : "\n" + sdNote.substr(1)),
+                                          "Install")) {
         return;
     }
 
@@ -308,36 +413,44 @@ void installJob(const Job &job) {
     } catch (...) {
         // The game is installed; a leftover package can be removed on the Downloads page.
     }
-    if (shutdownWhenDone) {
-        bool cancelled = false;
+    if (!job[GAME].empty()) {
+        libState.installed.insert(job[GAME]);
         try {
-            ui::work(
-                "Installed",
-                [&] {
-                    for (int s = 10; s > 0; s--) {
-                        ui::report(name + " is ready on the Wii U Menu.\n\nTurning off the Wii U in " +
-                                       std::to_string(s) + "s...",
-                                   (uint64_t) (10 - s), 10);
-                        for (int i = 0; i < 10; i++) {
-                            if (ui::cancelled()) throw Stopped{};
-                            SDL_Delay(100);
-                        }
-                    }
-                },
-                "Cancel", job[GAME]);
-        } catch (const Stopped &) {
-            cancelled = true;
-        }
-        if (!cancelled) {
-#ifdef __WIIU__
-            OSShutdown();
-            while (ui::running()) SDL_Delay(100);
-#endif
-            return;
-        }
+            saveSettings();
+        } catch (...) {}
     }
-    ui::message("Installed",
-                name + " is ready on the Wii U Menu.\n\nTemporary files on your SD card and server were cleaned up.");
+    if (!batchMode) {
+        if (shutdownWhenDone) {
+            bool cancelled = false;
+            try {
+                ui::work(
+                    "Installed",
+                    [&] {
+                        for (int s = 10; s > 0; s--) {
+                            ui::report(name + " is ready on the Wii U Menu.\n\nTurning off the Wii U in " +
+                                           std::to_string(s) + "s...",
+                                       (uint64_t) (10 - s), 10);
+                            for (int i = 0; i < 10; i++) {
+                                if (ui::cancelled()) throw Stopped{};
+                                SDL_Delay(100);
+                            }
+                        }
+                    },
+                    "Cancel", job[GAME]);
+            } catch (const Stopped &) {
+                cancelled = true;
+            }
+            if (!cancelled) {
+#ifdef __WIIU__
+                OSShutdown();
+                while (ui::running()) SDL_Delay(100);
+#endif
+                return;
+            }
+        }
+        ui::message("Installed",
+                    name + " is ready on the Wii U Menu.\n\nTemporary files on your SD card and server were cleaned up.");
+    }
 }
 
 // Follows a conversion on the server, then installs the result.
@@ -369,7 +482,6 @@ void watchJob(Job job) {
 }
 
 ui::Result showLibrary() {
-    static ui::LibraryState state;
     Rows rows, modes;
     if (!attempt("Library", [&] {
             rows = ask("Library", "/games", 5);
@@ -382,22 +494,52 @@ ui::Result showLibrary() {
     std::vector<std::string> names;
     int start = 0;
     for (auto &m : modes) {
-        if (m[1] == "1") start = (int) names.size();
+        if (!defaultModeKey.empty() && m[0] == defaultModeKey) start = (int) names.size();
+        else if (defaultModeKey.empty() && m[1] == "1") start = (int) names.size();
         names.push_back(m[2]);
     }
+    const uint64_t sdFree = console::freeSpace(SD);
     while (ui::running()) {
-        ui::Result r = ui::library(games, state);
+        std::string prevReg = libState.region, prevGen = libState.genre;
+        ui::Result r = ui::library(games, libState);
+        if (libState.region != prevReg || libState.genre != prevGen) {
+            try { saveSettings(); } catch (...) {}
+        }
         if (r.index < 0) return r;
         const ui::Game &game = games[r.index];
-        int mode = ui::gamePage(game, names, start);
-        if (mode < 0) continue;
-        attempt(game.title, [&] {
-            Rows job = ask("Preparing", [&] {
-                return server.post("/jobs", "{\"game\":" + jsonText(game.key) + ",\"mode\":" + jsonText(modes[mode][0]) + "}");
+        std::string players, synopsis;
+        if (game.id.size() == 6) {
+            try {
+                Rows meta = server.get("/meta/" + encodePath(game.id));
+                for (auto &row : meta) {
+                    if (row.size() >= 2 && row[0] == "players") players = row[1];
+                    if (row.size() >= 2 && row[0] == "synopsis") synopsis = row[1];
+                }
+            } catch (...) {}
+        }
+        const std::string favKey = game.id.empty() ? game.key : game.id;
+        while (ui::running()) {
+            bool isFav = libState.favorites.find(favKey) != libState.favorites.end();
+            bool isInst = !game.id.empty() && libState.installed.find(game.id) != libState.installed.end();
+            ui::GamePageResult gr = ui::gamePage(game, names, start, isFav, isInst, sdFree, players, synopsis);
+            if (gr.favoriteToggled) {
+                if (isFav) libState.favorites.erase(favKey);
+                else libState.favorites.insert(favKey);
+                try { saveSettings(); } catch (...) {}
+                continue;
+            }
+            if (gr.mode < 0) break;
+            defaultModeKey = modes[gr.mode][0];
+            try { saveSettings(); } catch (...) {}
+            attempt(game.title, [&] {
+                Rows job = ask("Preparing", [&] {
+                    return server.post("/jobs", "{\"game\":" + jsonText(game.key) + ",\"mode\":" + jsonText(modes[gr.mode][0]) + "}");
+                });
+                if (job.empty() || job[0].size() < JOB_COLUMNS) throw Error("The server sent an unexpected answer.");
+                watchJob(job[0]);
             });
-            if (job.empty() || job[0].size() < JOB_COLUMNS) throw Error("The server sent an unexpected answer.");
-            watchJob(job[0]);
-        });
+            break;
+        }
     }
     return {};
 }
@@ -405,16 +547,32 @@ ui::Result showLibrary() {
 void openJob(const Job &job) {
     auto remove = [&] { ui::work("Downloads", [&] { server.remove("/jobs/" + job[ID]); }); };
     if (job[STATUS] == "failed") {
-        if (ui::confirm(job[NAME], "This game could not be prepared.\n\n" + job[DETAIL], "Remove")) remove();
+        int pick = ui::list(job[NAME], {{"Retry", "Resume or restart this game"}, {"Remove"}}).index;
+        if (pick == 0) {
+            ui::work("Resuming", [&] { server.post("/jobs/" + job[ID] + "/resume", "{}"); });
+        } else if (pick == 1) {
+            remove();
+        }
+        return;
+    }
+    if (job[STATUS] == "paused") {
+        int pick = ui::list(job[NAME], {{"Resume", "Continue preparing this game"},
+                                        {"Remove", "Stops and deletes this job"}})
+                       .index;
+        if (pick == 0) ui::work("Resuming", [&] { server.post("/jobs/" + job[ID] + "/resume", "{}"); });
+        if (pick == 1) remove();
         return;
     }
     const bool ready = job[STATUS] == "ready";
-    int pick = ui::list(job[NAME], {{ready ? "Download and install" : "Show progress"},
-                                    {ready ? "Delete from server" : "Cancel",
-                                     ready ? "Frees space. Your disc dump is kept." : "Stops preparing this game."}})
-                   .index;
+    std::vector<ui::Choice> choices{
+        {ready ? "Download and install" : "Show progress"},
+        {ready ? "Delete from server" : "Cancel",
+         ready ? "Frees space. Your disc dump is kept." : "Stops preparing this game."}};
+    if (!ready) choices.insert(choices.begin() + 1, {"Pause", "Keep downloaded progress and pause"});
+    int pick = ui::list(job[NAME], choices).index;
     if (pick == 0) watchJob(job);
-    if (pick == 1) remove();
+    else if (!ready && pick == 1) ui::work("Pausing", [&] { server.post("/jobs/" + job[ID] + "/pause", "{}"); });
+    else if ((!ready && pick == 2) || (ready && pick == 1)) remove();
 }
 
 ui::Result showDownloads() {
@@ -424,17 +582,68 @@ ui::Result showDownloads() {
         std::string empty = "Nothing here yet.\nPick a game in your library to prepare it.";
         if (!attempt("Downloads", [&] { jobs = ask("Downloads", "/jobs", JOB_COLUMNS); }))
             empty = "Your downloads could not be loaded.\nPress Y to try again.";
+        std::vector<Job> readyJobs;
+        for (auto &j : jobs)
+            if (j[STATUS] == "ready") readyJobs.push_back(j);
+        const bool hasBatch = readyJobs.size() >= 2;
         std::vector<ui::Choice> rows;
+        if (hasBatch) {
+            rows.push_back({"Install all ready (" + std::to_string(readyJobs.size()) + ")",
+                            "Download and install every finished package in a row", -1, ui::Choice::Good});
+        }
         for (auto &j : jobs) {
-            const bool ready = j[STATUS] == "ready", failed = j[STATUS] == "failed";
+            const bool ready = j[STATUS] == "ready", failed = j[STATUS] == "failed", paused = j[STATUS] == "paused";
             rows.push_back({j[NAME], failed ? "Failed: " + j[DETAIL] : j[DETAIL],
-                            ready || failed ? -1 : atoi(j[PERCENT].c_str()),
+                            (ready || failed || paused) ? -1 : atoi(j[PERCENT].c_str()),
                             ready ? ui::Choice::Good : failed ? ui::Choice::Bad : ui::Choice::Normal});
         }
         ui::Result r = ui::list("", rows, at, ui::DownloadsTab, empty);
         at = r.focus;
         if (r.tab != ui::NoTab) return r;
-        if (r.index >= 0) attempt(jobs[r.index][NAME], [&] { openJob(jobs[r.index]); });
+        if (r.index >= 0) {
+            if (hasBatch && r.index == 0) {
+                attempt("Batch install", [&] {
+                    int installed = 0;
+                    for (auto &rj : readyJobs) {
+                        installJob(rj, true);
+                        installed++;
+                    }
+                    if (shutdownWhenDone) {
+                        bool cancelled = false;
+                        try {
+                            ui::work(
+                                "All installed",
+                                [&] {
+                                    for (int s = 10; s > 0; s--) {
+                                        ui::report("Installed " + std::to_string(installed) +
+                                                       " games.\n\nTurning off the Wii U in " +
+                                                       std::to_string(s) + "s...",
+                                                   (uint64_t) (10 - s), 10);
+                                        for (int i = 0; i < 10; i++) {
+                                            if (ui::cancelled()) throw Stopped{};
+                                            SDL_Delay(100);
+                                        }
+                                    }
+                                },
+                                "Cancel");
+                        } catch (const Stopped &) {
+                            cancelled = true;
+                        }
+                        if (!cancelled) {
+#ifdef __WIIU__
+                            OSShutdown();
+                            while (ui::running()) SDL_Delay(100);
+#endif
+                            return;
+                        }
+                    }
+                    ui::message("Batch complete", "Installed " + std::to_string(installed) + " games.");
+                });
+            } else {
+                int idx = hasBatch ? r.index - 1 : r.index;
+                attempt(jobs[idx][NAME], [&] { openJob(jobs[idx]); });
+            }
+        }
     }
     return {};
 }
@@ -444,13 +653,24 @@ ui::Result showSettings() {
     while (ui::running()) {
         std::string host = server.url.substr(0, server.url.find("/v1"));
         if (size_t end = host.find("/api/wiibeam"); end != std::string::npos) host.resize(end);
+        std::string targetLabel = defaultTarget == 1 ? "USB storage"
+                                  : defaultTarget == 2 ? "Console memory"
+                                                       : "Ask each time";
+        std::string verDetail = "Wii U v" + APP_VERSION;
+        if (!serverVersion.empty()) {
+            verDetail += " · Server v" + serverVersion;
+            if (serverVersion != APP_VERSION) verDetail += " (update available)";
+        }
         ui::Result r = ui::list("",
                                 {{"Server", host},
                                  {"Base title", "Copy a different installed Wii title to your server"},
                                  {"Console keys", "Send the two shared keys to your server again"},
+                                 {"Default install target", targetLabel},
+                                 {"Hide installed games", libState.hideInstalled ? "On" : "Off"},
                                  {"Turn off when done",
-                                  shutdownWhenDone ? "On — shuts down the Wii U after installing a game"
-                                                   : "Off — stay on after installing a game"}},
+                                  shutdownWhenDone ? "On — shuts down the Wii U after installing"
+                                                   : "Off — stay on after installing"},
+                                 {"Version", verDetail}},
                                 at, ui::SettingsTab);
         at = r.focus;
         if (r.tab != ui::NoTab) return r;
@@ -459,7 +679,18 @@ ui::Result showSettings() {
             runSetup();
         if (r.index == 1 && setupBase("")) ui::message("Base title", "New games will use this title.");
         if (r.index == 2 && setupKeys("")) ui::message("Console keys", "Your server has the keys.");
-        if (r.index == 3) shutdownWhenDone = !shutdownWhenDone;
+        if (r.index == 3) {
+            defaultTarget = (defaultTarget + 1) % 3;
+            try { saveSettings(); } catch (...) {}
+        }
+        if (r.index == 4) {
+            libState.hideInstalled = !libState.hideInstalled;
+            try { saveSettings(); } catch (...) {}
+        }
+        if (r.index == 5) {
+            shutdownWhenDone = !shutdownWhenDone;
+            try { saveSettings(); } catch (...) {}
+        }
     }
     return {};
 }

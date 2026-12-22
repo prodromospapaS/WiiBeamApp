@@ -42,7 +42,7 @@ async def errors(request: web.Request, handler):
 
 @web.middleware
 async def console_auth(request: web.Request, handler):
-    if request.path in ("/v1/hello", "/v1/pair"):
+    if request.path in ("/v1/hello", "/v1/pair", "/v1/stats"):
         return await handler(request)
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     if scheme != "Bearer" or not token or not request.app[STORE].authenticate(token):
@@ -139,6 +139,28 @@ async def job_delete(request):
     return tsv(("ok",))
 
 
+async def job_pause(request):
+    job = await asyncio.to_thread(request.app[JOBS].pause, request.match_info["id"])
+    return tsv(job_row(job))
+
+
+async def job_resume(request):
+    job = await asyncio.to_thread(request.app[JOBS].resume, request.match_info["id"])
+    return tsv(job_row(job))
+
+
+async def stats(request):
+    return web.json_response(await asyncio.to_thread(request.app[JOBS].stats))
+
+
+async def game_meta(request):
+    gid = request.match_info["id"]
+    if not request.app[JOBS].download_artwork:
+        return tsv(("players", ""), ("synopsis", ""))
+    data = await asyncio.to_thread(artwork.metadata, gid, request.app[STORE].data / "covers")
+    return tsv(("players", data.get("players", "")), ("synopsis", data.get("synopsis", "")))
+
+
 async def job_files(request):
     job = request.app[JOBS].get(request.match_info["id"])
     if job.status != "ready":
@@ -162,7 +184,10 @@ def console_app(store: Store, jobs: JobQueue) -> web.Application:
         web.put("/v1/base/{name:.+}", base_file), web.post("/v1/base-finish", base_finish),
         web.get("/v1/games", games), web.get("/v1/modes", modes),
         web.get("/v1/covers/{id:[A-Z0-9]{6}}", cover),
+        web.get("/v1/meta/{id:[A-Z0-9]{6}}", game_meta),
+        web.get("/v1/stats", stats),
         web.get("/v1/jobs", job_list), web.post("/v1/jobs", job_add), web.get("/v1/jobs/{id}", job_get),
+        web.post("/v1/jobs/{id}/pause", job_pause), web.post("/v1/jobs/{id}/resume", job_resume),
         web.delete("/v1/jobs/{id}", job_delete), web.get("/v1/jobs/{id}/files", job_files),
         web.get("/v1/jobs/{id}/files/{name}", job_file)])
     return app
@@ -297,7 +322,16 @@ async def archive_config(request):
     enabled = body["enabled"] if "enabled" in body else None
     items = body["items"] if "items" in body else None
     regions = body["regions"] if "regions" in body else None
-    cfg = store.set_archive_settings(enabled=enabled, items=items, regions=regions)
+    auto_delete_days = body["auto_delete_days"] if "auto_delete_days" in body else None
+    speed_limit_kbps = body["speed_limit_kbps"] if "speed_limit_kbps" in body else None
+    notify_enabled = body["notify_enabled"] if "notify_enabled" in body else None
+    cfg = store.set_archive_settings(
+        enabled=enabled, items=items, regions=regions,
+        auto_delete_days=auto_delete_days, speed_limit_kbps=speed_limit_kbps,
+        notify_enabled=notify_enabled,
+    )
+    if auto_delete_days is not None:
+        jobs.cleanup_expired()
     if cfg.get("enabled"):
         jobs.archive.trigger_refresh(force=items is not None)
     return web.json_response(jobs.archive.status())
@@ -385,6 +419,16 @@ async def admin_job_delete(request):
     return web.json_response({})
 
 
+async def admin_job_pause(request):
+    job = await asyncio.to_thread(request.app[JOBS].pause, request.match_info["id"])
+    return web.json_response(job.public())
+
+
+async def admin_job_resume(request):
+    job = await asyncio.to_thread(request.app[JOBS].resume, request.match_info["id"])
+    return web.json_response(job.public())
+
+
 def admin_app(store: Store, jobs: JobQueue, integration, allow: str | None = INGRESS_PROXY) -> web.Application:
     app = web.Application(middlewares=[errors, ingress_only], client_max_size=16 * 1024 ** 2)
     app[STORE], app[JOBS] = store, jobs
@@ -400,5 +444,6 @@ def admin_app(store: Store, jobs: JobQueue, integration, allow: str | None = ING
         web.post("/api/archive/cookies", archive_cookies), web.post("/api/archive/logout", archive_logout),
         web.post("/api/archive/verify", archive_verify),
         web.put("/api/upload/{name}", upload), web.post("/api/jobs", admin_job_add),
+        web.post("/api/jobs/{id}/pause", admin_job_pause), web.post("/api/jobs/{id}/resume", admin_job_resume),
         web.delete("/api/jobs/{id}", admin_job_delete)])
     return app

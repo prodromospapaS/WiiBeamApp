@@ -1,12 +1,15 @@
 """One-at-a-time conversion queue. Finished packages stay until a console has installed them."""
 from __future__ import annotations
 
+import json
 import logging
+import os
 import queue
 import secrets
 import shutil
 import threading
 import time
+import urllib.request
 from dataclasses import asdict, dataclass, field
 
 from . import archive, convert, discs, remote
@@ -16,6 +19,30 @@ from .store import Store, StoreError, read_json, write_json
 log = logging.getLogger(__name__)
 
 
+def _notify_ha(title: str, message: str, status: str, game_id: str) -> None:
+    """Fire a Home Assistant notification and event when running inside Supervisor."""
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    if not token:
+        return
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    try:
+        ev_body = json.dumps({"title": title, "status": status, "game_id": game_id, "message": message}).encode()
+        req = urllib.request.Request("http://supervisor/core/api/events/wiibeam_job", data=ev_body, headers=headers)
+        urllib.request.urlopen(req, timeout=5).close()
+    except OSError:
+        pass
+    try:
+        n_body = json.dumps({"title": f"WiiBeam: {title}", "message": message}).encode()
+        req = urllib.request.Request(
+            "http://supervisor/core/api/services/persistent_notification/create",
+            data=n_body,
+            headers=headers,
+        )
+        urllib.request.urlopen(req, timeout=5).close()
+    except OSError:
+        pass
+
+
 @dataclass
 class Job:
     id: str
@@ -23,7 +50,7 @@ class Job:
     title: str
     game_id: str
     mode: str
-    status: str = "queued"      # queued | running | ready | failed
+    status: str = "queued"      # queued | running | paused | ready | failed
     detail: str = "Waiting"
     progress: float = 0.0
     created: int = field(default_factory=lambda: int(time.time()))
@@ -49,6 +76,7 @@ class JobQueue:
         self.lock = threading.Lock()
         self.pending: queue.Queue[str] = queue.Queue()
         self.cancels: dict[str, threading.Event] = {}
+        self.paused_ids: set[str] = set()
         self.jobs: dict[str, Job] = {}
         for raw in read_json(self.file, []):
             job = Job(**raw)
@@ -61,6 +89,7 @@ class JobQueue:
         for folder in store.packages.iterdir():
             if folder.name not in self.jobs:
                 shutil.rmtree(folder, ignore_errors=True)
+        self.cleanup_expired()
         threading.Thread(target=self._work, name="converter", daemon=True).start()
 
     def local_and_remote_discs(self) -> tuple[list, list[str]]:
@@ -108,9 +137,72 @@ class JobQueue:
         with self.lock:
             return sorted(self.jobs.values(), key=lambda j: -j.created)
 
+    def pause(self, job_id: str) -> Job:
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job:
+                raise StoreError("That job no longer exists.")
+            if job.status == "queued":
+                job.status, job.detail = "paused", "Paused"
+                self._save()
+                return job
+            if job.status == "running" and job_id in self.cancels:
+                self.paused_ids.add(job_id)
+                job.detail = "Pausing..."
+                self.cancels[job_id].set()
+            return job
+
+    def resume(self, job_id: str) -> Job:
+        with self.lock:
+            job = self.jobs.get(job_id)
+            if not job:
+                raise StoreError("That job no longer exists.")
+            if job.status not in ("paused", "failed"):
+                return job
+            self.paused_ids.discard(job_id)
+            job.status, job.detail = "queued", "Waiting"
+            self._save()
+        self.pending.put(job.id)
+        return job
+
+    def cleanup_expired(self) -> int:
+        """Delete finished packages older than auto_delete_days (0 = disabled)."""
+        days = int(self.store.archive_config().get("auto_delete_days") or 0)
+        if days <= 0:
+            return 0
+        cutoff = time.time() - days * 86400
+        removed = 0
+        with self.lock:
+            for jid in [k for k, j in self.jobs.items() if j.status == "ready" and j.created < cutoff]:
+                self.jobs.pop(jid, None)
+                if jid.isalnum():
+                    shutil.rmtree(self.store.packages / jid, ignore_errors=True)
+                removed += 1
+            if removed:
+                self._save()
+        return removed
+
+    def stats(self) -> dict:
+        with self.lock:
+            jobs = list(self.jobs.values())
+        running = next((j for j in jobs if j.status == "running"), None)
+        queued = sum(1 for j in jobs if j.status == "queued")
+        ready = sum(1 for j in jobs if j.status == "ready")
+        free_gb = round(shutil.disk_usage(self.store.packages).free / (1024 ** 3), 1)
+        return {
+            "active_game": running.title if running else "Idle",
+            "status": running.status if running else ("queued" if queued else "idle"),
+            "progress": int(round(running.progress * 100)) if running else 0,
+            "detail": running.detail if running else "",
+            "queue_count": queued,
+            "ready_count": ready,
+            "free_gb": free_gb,
+        }
+
     def remove(self, job_id: str) -> None:
         """Cancel a job, or delete its finished package."""
         with self.lock:
+            self.paused_ids.discard(job_id)
             self.jobs.pop(job_id, None)
             if job_id in self.cancels:
                 self.cancels[job_id].set()      # the worker deletes the files
@@ -123,10 +215,11 @@ class JobQueue:
 
     def _work(self) -> None:
         while True:
+            self.cleanup_expired()
             job_id = self.pending.get()
             with self.lock:
                 job = self.jobs.get(job_id)
-                if not job:
+                if not job or job.status != "queued":
                     continue
                 cancel = self.cancels[job_id] = threading.Event()
                 job.status = "running"
@@ -179,7 +272,27 @@ class JobQueue:
                     src_temp.unlink(missing_ok=True)
             with self.lock:
                 del self.cancels[job_id]
+                was_paused = job_id in self.paused_ids
+                self.paused_ids.discard(job_id)
+                if was_paused and job_id in self.jobs:
+                    job.status, job.detail = "paused", "Paused"
+                    shutil.rmtree(out, ignore_errors=True)
+                    self._save()
+                    continue
                 job.status, job.detail, job.progress, job.manifest = result
                 if result[0] == "failed" or job_id not in self.jobs:
                     shutil.rmtree(out, ignore_errors=True)
                 self._save()
+                notify = (
+                    result[0] in ("ready", "failed")
+                    and job_id in self.jobs
+                    and result[1] != "Cancelled"
+                    and self.store.archive_config().get("notify_enabled", True)
+                )
+            if notify:
+                msg = (
+                    f"{job.title} is ready to install on your Wii U."
+                    if result[0] == "ready"
+                    else f"{job.title} failed: {result[1]}"
+                )
+                threading.Thread(target=_notify_ha, args=(job.title, msg, result[0], job.game_id), daemon=True).start()

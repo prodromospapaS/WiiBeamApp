@@ -193,6 +193,9 @@ class Store:
             "enabled": self._archive_default_enabled,
             "items": list(DEFAULT_ARCHIVE_ITEMS),
             "regions": [],
+            "auto_delete_days": 0,
+            "speed_limit_kbps": 0,
+            "notify_enabled": True,
             "email": "",
             "screenname": "",
             "logged_in_user": "",
@@ -217,6 +220,9 @@ class Store:
         enabled: bool | None = None,
         items: list[str] | None = None,
         regions: list[str] | None = None,
+        auto_delete_days: int | None = None,
+        speed_limit_kbps: int | None = None,
+        notify_enabled: bool | None = None,
     ) -> dict:
         with self._lock:
             cfg = self.archive_config()
@@ -232,6 +238,12 @@ class Store:
                 cfg["items"] = cleaned
             if regions is not None:
                 cfg["regions"] = [r.strip() for r in regions if isinstance(r, str) and r.strip()]
+            if auto_delete_days is not None:
+                cfg["auto_delete_days"] = max(0, min(365, int(auto_delete_days)))
+            if speed_limit_kbps is not None:
+                cfg["speed_limit_kbps"] = max(0, min(100_000, int(speed_limit_kbps)))
+            if notify_enabled is not None:
+                cfg["notify_enabled"] = bool(notify_enabled)
             self._save_archive_config(cfg)
             return cfg
 
@@ -267,6 +279,9 @@ class Store:
             "enabled": bool(cfg.get("enabled")),
             "items": list(cfg.get("items") or DEFAULT_ARCHIVE_ITEMS),
             "regions": list(cfg.get("regions") or []),
+            "auto_delete_days": int(cfg.get("auto_delete_days") or 0),
+            "speed_limit_kbps": int(cfg.get("speed_limit_kbps") or 0),
+            "notify_enabled": bool(cfg.get("notify_enabled", True)),
             "authenticated": authed,
             "account": (cfg.get("screenname") or cfg.get("email") or "") if authed else "",
         }

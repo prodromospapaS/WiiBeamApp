@@ -653,6 +653,7 @@ def download_and_extract(
         )
 
     url = f"{download_base.rstrip('/')}/{disc.item_id}/{urllib.parse.quote(disc.name, safe='')}"
+    speed_limit_bps = max(0, int(cfg.get("speed_limit_kbps") or 0)) * 1024
     if not zip_path.exists() or (disc.size and zip_path.stat().st_size != disc.size):
         ranges_path = part_path.with_name(part_path.name + ".ranges")
         use_parallel = (
@@ -661,12 +662,15 @@ def download_and_extract(
         )
         if use_parallel:
             used = _download_zip_parallel(
-                url, disc.size, part_path, ranges_path, zip_path, cfg, progress, cancel
+                url, disc.size, part_path, ranges_path, zip_path, cfg, progress, cancel,
+                speed_limit_bps=speed_limit_bps,
             )
             if not used:
-                _download_zip(url, disc.size, part_path, zip_path, cfg, progress, cancel)
+                _download_zip(url, disc.size, part_path, zip_path, cfg, progress, cancel,
+                              speed_limit_bps=speed_limit_bps)
         else:
-            _download_zip(url, disc.size, part_path, zip_path, cfg, progress, cancel)
+            _download_zip(url, disc.size, part_path, zip_path, cfg, progress, cancel,
+                          speed_limit_bps=speed_limit_bps)
 
     try:
         extracted = _extract_disc_from_zip(zip_path, downloads_dir, dest_prefix, progress, cancel)
@@ -692,6 +696,7 @@ def _download_zip_parallel(
     progress: Callable[[str, float], None],
     cancel: threading.Event,
     connections: int = PARALLEL_CONNECTIONS,
+    speed_limit_bps: int = 0,
 ) -> bool:
     """Download a large zip using multiple concurrent HTTP Range streams with resume support.
 
@@ -754,6 +759,8 @@ def _download_zip_parallel(
     t0 = [time.monotonic()]
     bytes_since_t0 = [0]
     speed = [0.0]
+    rate_start = [time.monotonic()]
+    rate_bytes = [0]
 
     def _save_ranges() -> None:
         try:
@@ -824,7 +831,17 @@ def _download_zip_parallel(
                                 segments[idx][0] = cur
                                 done_bytes += len(chunk)
                                 bytes_since_t0[0] += len(chunk)
+                                rate_bytes[0] += len(chunk)
                                 now = time.monotonic()
+                                if speed_limit_bps > 0:
+                                    expected_t = rate_bytes[0] / speed_limit_bps
+                                    elapsed = now - rate_start[0]
+                                    if expected_t > elapsed:
+                                        sleep_s = min(1.0, expected_t - elapsed)
+                                    else:
+                                        sleep_s = 0.0
+                                else:
+                                    sleep_s = 0.0
                                 dt = now - t0[0]
                                 if dt >= 0.4:
                                     speed[0] = bytes_since_t0[0] / dt
@@ -841,6 +858,8 @@ def _download_zip_parallel(
                                 if now - last_save[0] >= 2.0:
                                     _save_ranges()
                                     last_save[0] = now
+                            if sleep_s > 0:
+                                time.sleep(sleep_s)
                             if cur > end:
                                 return
                     except requests.RequestException:
@@ -895,6 +914,7 @@ def _download_zip(
     cfg: dict,
     progress: Callable[[str, float], None],
     cancel: threading.Event,
+    speed_limit_bps: int = 0,
 ) -> None:
     sess = build_session(cfg)
     resume_pos = part_path.stat().st_size if part_path.exists() else 0
@@ -936,6 +956,8 @@ def _download_zip(
         mode = "ab" if resume_pos > 0 else "wb"
 
         t0 = time.monotonic()
+        rate_start = t0
+        rate_bytes = 0
         bytes_since_t0 = 0
         speed = 0.0
 
@@ -947,7 +969,14 @@ def _download_zip(
                 f.write(chunk)
                 done += len(chunk)
                 bytes_since_t0 += len(chunk)
+                rate_bytes += len(chunk)
                 now = time.monotonic()
+                if speed_limit_bps > 0:
+                    expected_t = rate_bytes / speed_limit_bps
+                    elapsed = now - rate_start
+                    if expected_t > elapsed:
+                        time.sleep(min(1.0, expected_t - elapsed))
+                        now = time.monotonic()
                 dt = now - t0
                 if dt >= 0.4:
                     speed = bytes_since_t0 / dt

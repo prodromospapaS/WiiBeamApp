@@ -588,3 +588,34 @@ def test_archive_parallel_download_and_resume(tmp_path):
             assert "bytes=49152-65535" in seen_ranges
         finally:
             srv.shutdown()
+
+
+def test_pause_resume_cleanup_and_stats(store):
+    (store.games / "a.iso").write_bytes(header(b"RMGE01", b"Super Mario Galaxy"))
+    (store.games / "slow.iso").write_bytes(header(b"RSBE01", b"Super Smash Bros. Brawl"))
+    keys = {d.path.name: d.key for d in discs.scan(store.games)[0]}
+    q = JobQueue(store, builder=fake_builder)
+
+    # Stats endpoint shape
+    st = q.stats()
+    assert st["active_game"] == "Idle" and st["queue_count"] == 0 and st["ready_count"] == 0 and st["free_gb"] >= 0
+
+    # Pause & resume a slow running job
+    slow = q.add(keys["slow.iso"], "gamepad_cc")
+    wait_for(lambda: slow.status == "running")
+    q.pause(slow.id)
+    wait_for(lambda: slow.status == "paused")
+    assert q.get(slow.id).detail == "Paused"
+    q.resume(slow.id)
+    wait_for(lambda: slow.status == "running")
+    q.remove(slow.id)
+    wait_for(lambda: slow.id not in q.cancels)
+
+    # Auto-delete expired ready jobs
+    done = q.add(keys["a.iso"], "gamepad_cc")
+    wait_for(lambda: done.status == "ready")
+    assert q.stats()["ready_count"] == 1
+    done.created = int(time.time()) - 10 * 86400
+    store.set_archive_settings(auto_delete_days=3)
+    assert q.cleanup_expired() == 1
+    assert q.stats()["ready_count"] == 0

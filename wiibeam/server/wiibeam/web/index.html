@@ -45,6 +45,11 @@ ol{padding-left:22px;margin:0}li{margin-bottom:12px}progress{width:100%;height:6
   <div id="archRegionChecks" class="chips"></div>
   <p class="dim" style="margin-top:10px">Archive.org Redump item IDs (one per line):</p>
   <p><textarea id="archItems" rows="6" style="width:100%;font-family:ui-monospace,monospace;font-size:13px"></textarea></p>
+  <div class="bar" style="margin-top:10px">
+   <label class="dim">Speed limit (KB/s, 0 = unlimited): <input type="number" id="archSpeed" min="0" max="100000" step="100" style="width:100px"></label>
+   <label class="dim">Auto-delete ready packages (days, 0 = off): <input type="number" id="archAutoDel" min="0" max="365" style="width:80px"></label>
+   <label class="dim"><input type="checkbox" id="archNotify"> Notify on completion</label>
+  </div>
   <button id="archSaveSettings" class="plain">Save catalog settings</button>
  </div>
 </details>
@@ -178,6 +183,9 @@ function renderArchive(){
  }));
  const itemsText=(a.items||[]).join("\n");
  if(itemsText!==archItemsSig){archItemsSig=itemsText;if(document.activeElement!==$("archItems"))$("archItems").value=itemsText}
+ if(document.activeElement!==$("archSpeed"))$("archSpeed").value=String(a.speed_limit_kbps||0);
+ if(document.activeElement!==$("archAutoDel"))$("archAutoDel").value=String(a.auto_delete_days||0);
+ $("archNotify").checked=a.notify_enabled!==false;
 
  const sig=JSON.stringify([a.enabled,a.count,a.updated,a.regions,a.loading]);
  if(sig!==archSig){archSig=sig;loadArchiveGames().catch(()=>{})}
@@ -214,19 +222,25 @@ function render(){const s=state,left=Math.max(0,Math.ceil((codeEnds-Date.now())/
  if(document.activeElement!==$("remote")&&$("remote").value!==(s.remote_library||""))$("remote").value=s.remote_library||"";
  draw("jobs",s.jobs,()=>s.jobs.length?s.jobs.map(j=>{
    const labels=["Download","Convert","Pack","Ready"];
-   const activeIdx=j.status==="ready"?3:j.status==="queued"?-1:((j.progress<0.25||/download|extract/i.test(j.detail))?0:j.progress<0.65?1:2);
+   const activeIdx=j.status==="ready"?3:(j.status==="queued"||j.status==="paused")?-1:((j.progress<0.25||/download|extract/i.test(j.detail))?0:j.progress<0.65?1:2);
    const pillCls=j.status==="ready"?"pill ok":j.status==="failed"?"pill bad":j.status==="running"?"pill run":"pill";
-   const pillTxt=j.status==="ready"?"Ready":j.status==="failed"?"Failed":j.status==="running"?"Working":"Queued";
+   const pillTxt=j.status==="ready"?"Ready":j.status==="failed"?"Failed":j.status==="running"?"Working":j.status==="paused"?"Paused":"Queued";
    const stepRow=j.status==="failed"?[]:[el("div",{className:"steps"},...labels.flatMap((lbl,i)=>{
      const cls=i<activeIdx?"done":(i===activeIdx?"active":"");
      return i?[el("span",{className:"sep"},"›"),el("span",{className:cls},lbl)]:[el("span",{className:cls},lbl)];
    }))];
+   const actions=[];
+   if(j.status==="running"||j.status==="queued")
+     actions.push(el("button",{className:"plain",onclick:act(()=>api("jobs/"+j.id+"/pause","POST"))},"Pause"));
+   if(j.status==="paused"||j.status==="failed")
+     actions.push(el("button",{className:"plain",onclick:act(()=>api("jobs/"+j.id+"/resume","POST"))},"Resume"));
+   actions.push(el("button",{className:"plain",onclick:act(()=>api("jobs/"+j.id,"DELETE"))},j.status==="running"||j.status==="queued"?"Cancel":"Remove"));
    return el("div",{className:"row"},el("div",{className:"grow"},
      el("div",{style:"display:flex;gap:8px;align-items:center;flex-wrap:wrap"},el("b",{},j.title),el("span",{className:pillCls},pillTxt)),
      ...stepRow,
      el("div",{className:j.status==="failed"?"bad":"dim"},j.detail+(j.status==="ready"?" · "+size(j.size):"")),
      ...(j.status==="running"?[el("progress",{value:j.progress,max:1,ariaLabel:"Conversion progress"})]:[])),
-     el("button",{className:"plain",onclick:act(()=>api("jobs/"+j.id,"DELETE"))},j.status==="running"||j.status==="queued"?"Cancel":"Remove"))}):[el("p",{className:"dim"},"Nothing is converting.")]);
+     el("div",{style:"display:flex;gap:6px"},...actions))}):[el("p",{className:"dim"},"Nothing is converting.")]);
  draw("consoles",s.consoles,()=>s.consoles.length?s.consoles.map(c=>el("div",{className:"row"},el("div",{className:"grow"},c.name,
    el("div",{className:"dim"},c.seen?"Last seen "+new Date(c.seen*1000).toLocaleString():"Not used yet")),
    el("button",{className:"plain",onclick:act(()=>api("consoles/"+c.id,"DELETE"))},"Unpair"))):[el("p",{className:"dim"},"No consoles are paired.")]);
@@ -238,7 +252,10 @@ $("archRefresh").onclick=act(async()=>{$("archMeta").textContent="Refreshing..."
 $("archSaveSettings").onclick=act(async()=>{
  const regions=[...$("archRegionChecks").querySelectorAll("input:checked")].map(c=>c.value);
  const items=$("archItems").value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
- await api("archive/config","POST",JSON.stringify({regions,items}));
+ const speed_limit_kbps=Math.max(0,parseInt($("archSpeed").value||"0",10)||0);
+ const auto_delete_days=Math.max(0,parseInt($("archAutoDel").value||"0",10)||0);
+ const notify_enabled=$("archNotify").checked;
+ await api("archive/config","POST",JSON.stringify({regions,items,speed_limit_kbps,auto_delete_days,notify_enabled}));
  $("archNotice").className="ok";$("archNotice").textContent="Saved catalog settings.";
 });
 $("archSearch").oninput=()=>{clearTimeout(archTimer);archTimer=setTimeout(()=>{archPage=0;loadArchiveGames().catch(e=>$("error").textContent=e.message)},200)};

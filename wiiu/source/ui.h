@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -43,9 +44,19 @@ struct Game {
 };
 struct LibraryState { // remembered between visits
     std::string search, genre, region, focusKey;
+    bool favoritesOnly = false;
+    bool hideInstalled = false;
+    std::set<std::string> favorites;
+    std::set<std::string> installed;
+};
+struct GamePageResult {
+    int mode = -1; // chosen mode, or -1 if backed out
+    bool favoriteToggled = false;
 };
 Result library(const std::vector<Game> &games, LibraryState &state);
-int gamePage(const Game &game, const std::vector<std::string> &modes, int start); // chosen mode, or -1
+GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes, int start,
+                        bool isFavorite, bool isInstalled, uint64_t sdFreeBytes,
+                        const std::string &players = "", const std::string &synopsis = "");
 
 // Covers are fetched on their own thread. The source returns PNG data, or nothing if there is no cover.
 void setCoverSource(std::function<std::string(const std::string &gameId)> source);
