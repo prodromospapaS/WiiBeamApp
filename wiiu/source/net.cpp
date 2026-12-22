@@ -70,6 +70,8 @@ struct Request {
         curl_easy_setopt(c, CURLOPT_SOCKOPTFUNCTION,
                          +[](void *, curl_socket_t fd, curlsocktype) -> int {
 #ifdef __WIIU__
+                             // REQUIRED for full Ethernet/LAN speed on Wii U nsysnet.
+                             // Without SO_WINSCALE/SO_TCPSACK/SO_NOSLOWSTART, libcurl stalls at ~0.23 MB/s.
                              int one = 1;
                              int rcv = 128 * 1024;
                              setsockopt(fd, SOL_SOCKET, SO_WINSCALE, &one, sizeof(one));
