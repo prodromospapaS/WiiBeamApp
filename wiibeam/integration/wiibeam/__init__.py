@@ -13,10 +13,12 @@ from aiohttp import web
 
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 DOMAIN = "wiibeam"
+PLATFORMS = [Platform.SENSOR]
 SAFE_PATH = re.compile(r"v1(/(?!\.{1,2}(/|$))[^/\\\x00-\x1f]+)+")
 REQUEST_HEADERS = ("Authorization", "Range", "Content-Type", "Content-Length")
 RESPONSE_HEADERS = ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges")
@@ -28,12 +30,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data[DOMAIN] = (entry.data["host"], entry.data["port"])
     if first:
         hass.http.register_view(WiiBeamView)
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    hass.data[DOMAIN] = None    # views cannot be removed, so the view answers 503 from now on
-    return True
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        hass.data[DOMAIN] = None    # views cannot be removed, so the view answers 503 from now on
+    return unloaded
 
 
 class WiiBeamView(HomeAssistantView):

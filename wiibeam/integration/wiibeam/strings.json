@@ -3,11 +3,11 @@
     "step": {
       "confirm": {
         "title": "Connect WiiBeam",
-        "description": "Let paired Wii U consoles reach the WiiBeam app through this Home Assistant address?"
+        "description": "Let paired Wii U consoles reach the WiiBeam app ({host}) through Home Assistant?\n\nEnter this address on your Wii U during setup: {url}"
       },
       "user": {
         "title": "Connect WiiBeam",
-        "description": "Enter where the WiiBeam app runs.",
+        "description": "Enter where the WiiBeam app runs (default hostname: local-wiibeam, port: 8098).\n\nYour Wii U will connect to: {url}",
         "data": { "host": "Host", "port": "Port" }
       }
     },

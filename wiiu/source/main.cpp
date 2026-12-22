@@ -79,7 +79,8 @@ bool setupAddress() {
     static std::string address;
     while (ui::running()) {
         if (!ui::keyboard("Setup 1 of 4: Server",
-                          "Type the address you use for Home Assistant away from home, such as myhome.duckdns.org",
+                          "Type the Home Assistant address shown on the WiiBeam page (for example https://myhome.duckdns.org "
+                          "or http://192.168.1.x:8123 on your home network).",
                           address, 200, ui::Mode::Address))
             return false;
         if (address.rfind("http://", 0) == 0 &&
@@ -389,9 +390,11 @@ int main() {
         while (ui::running() && !ready) {
             if (server.token.empty()) {
                 ui::message("Welcome to WiiBeam",
-                                "Play your own Wii discs from the Wii U Menu.\n\nYour server at home prepares the games, and "
-                                "this app installs them. Setup takes a few minutes. Have the WiiBeam page open in Home "
-                                "Assistant.",
+                            "Play your own Wii discs from the Wii U Menu.\n\n"
+                            "First, open Home Assistant and go to the WiiBeam page in the sidebar. Install the "
+                            "integration if asked, then keep that page open.\n\n"
+                            "Start setup here to connect both: Home Assistant shows your address and pairing code, and "
+                            "this app sends your base title and shared keys back to Home Assistant.",
                             "Start setup");
                 ready = ui::running() && runSetup();
             } else {
