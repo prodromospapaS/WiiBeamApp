@@ -13,7 +13,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.5.9";
+const std::string APP_VERSION = "0.5.10";
 const std::string SD = "fs:/vol/external01/";
 const std::string FOLDER = "wiibeam";
 const std::string COVERS_DIR = SD + FOLDER + "/covers";
@@ -460,14 +460,19 @@ void watchJob(Job job) {
         [&] {
             while (job[STATUS] != "ready") {
                 if (job[STATUS] == "failed") throw Error(job[DETAIL]);
-                uint64_t pct = strtoull(job[PERCENT].c_str(), nullptr, 10);
-                int step = (pct < 25 || job[DETAIL].find("Download") != std::string::npos ||
+                uint64_t rawPct = strtoull(job[PERCENT].c_str(), nullptr, 10);
+                int step = (rawPct < 25 || job[DETAIL].find("Download") != std::string::npos ||
                             job[DETAIL].find("Extract") != std::string::npos)
                                ? 0
-                               : (pct < 65 ? 1 : 2);
+                               : (rawPct < 65 ? 1 : 2);
+                // Normalize progress to 0-100% within the current step so the bar makes sense.
+                uint64_t stepPct = 0;
+                if (step == 0) stepPct = std::min<uint64_t>(100, rawPct * 100 / 25);
+                else if (step == 1) stepPct = std::min<uint64_t>(100, (rawPct > 25 ? rawPct - 25 : 0) * 100 / 40);
+                else stepPct = std::min<uint64_t>(100, (rawPct > 65 ? rawPct - 65 : 0) * 100 / 35);
                 ui::report(job[NAME] + "\n" + job[DETAIL] +
-                               "\n\nThis runs on your server. You can press B and find it under Downloads later.",
-                           pct, 100, step);
+                               "\n\nRuns on your server — safe to press B or turn off the Wii U.",
+                           stepPct, 100, step);
                 for (int i = 0; i < 30; i++) {
                     if (ui::cancelled()) throw Stopped{};
                     SDL_Delay(100);

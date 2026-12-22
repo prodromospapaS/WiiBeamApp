@@ -1435,7 +1435,7 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
 void drawStepBar(int cx, int y, int width, int activeStep) {
     static const char *STEPS[] = {"Download", "Convert", "Pack", "Transfer", "Install"};
     constexpr int N = 5;
-    int span = width - 90;
+    int span = width - 100;
     int startX = cx - span / 2;
     int stepW = span / (N - 1);
     for (int i = 0; i < N - 1; i++) {
@@ -1447,7 +1447,7 @@ void drawStepBar(int cx, int y, int width, int activeStep) {
         if (i < activeStep) {
             fill({dx - 8, y - 8, 16, 16}, GOOD, 8);
         } else if (i == activeStep) {
-            fill({dx - 12, y - 12, 24, 24}, {ACCENT.r, ACCENT.g, ACCENT.b, 80}, 12);
+            fill({dx - 13, y - 13, 26, 26}, {ACCENT.r, ACCENT.g, ACCENT.b, 80}, 13);
             fill({dx - 8, y - 8, 16, 16}, ACCENT, 8);
         } else {
             fill({dx - 7, y - 7, 14, 14}, TRACK, 7);
@@ -1519,24 +1519,34 @@ void work(const std::string &title, const std::function<void()> &action, const s
         s.title(title);
         int x = W / 2, width = 900;
         if (!coverId.empty()) {
-            SDL_Rect cr{84, 150, 290, 406};
-            fill(grow(cr, 4), PANEL, 14);
+            SDL_Rect cr{56, 136, 260, 364};
+            fill(grow(cr, 18), PANEL, 20);
+            fill(grow(cr, 4), RAISED, 12);
             drawCover(coverId, "", cr);
-            x = 816;
-            width = 740;
+            SDL_Rect pCard{376, 118, 860, 446};
+            fill(pCard, PANEL, 20);
+            x = pCard.x + pCard.w / 2;
+            width = pCard.w - 84;
         }
-        int barY = activeStep >= 0 ? 320 : 290;
-        if (activeStep >= 0) {
-            drawStepBar(x, 188, width, activeStep);
+        static const char *STEP_NAMES[] = {"Step 1 of 5 · Downloading game",
+                                           "Step 2 of 5 · Converting disc",
+                                           "Step 3 of 5 · Packing channel",
+                                           "Step 4 of 5 · Transferring to Wii U",
+                                           "Step 5 of 5 · Installing to console"};
+        int barY = activeStep >= 0 ? 334 : 292;
+        if (activeStep >= 0 && activeStep < 5) {
+            drawStepBar(x, 196, width, activeStep);
+            middle(STEP_NAMES[activeStep], x, 266, SMALL, ACCENT, Center, width);
         }
         if (total) {
-            middle(std::to_string(std::min(done, total) * 100 / total) + "%", x, barY - 52, TITLE, TEXT, Center);
-            bar({x - width / 2, barY, width, 20}, (double) done / (double) total);
+            uint64_t pctVal = std::min(done, total) * 100 / total;
+            bar({x - width / 2, barY, width, 18}, (double) done / (double) total);
+            middle(std::to_string(pctVal) + "%", x + width / 2, barY - 22, NORMAL, TEXT, Right);
         } else {
             spinner(x, barY - 12);
         }
         TTF_SetFontWrappedAlign(fonts[NORMAL], TTF_WRAPPED_ALIGN_CENTER);
-        text(body.empty() ? "Contacting your server..." : body, x, barY + 52, NORMAL, DIM, Center, width, true);
+        text(body.empty() ? "Contacting your server..." : body, x, barY + 46, NORMAL, DIM, Center, width, true);
         TTF_SetFontWrappedAlign(fonts[NORMAL], TTF_WRAPPED_ALIGN_LEFT);
         if (job.cancel) {
             middle("One moment...", x, 590, NORMAL, TEXT, Center);
