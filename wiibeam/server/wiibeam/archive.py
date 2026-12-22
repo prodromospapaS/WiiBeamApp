@@ -431,13 +431,17 @@ class ArchiveCatalog:
         self._refresh_done.set()
         self._load_disk_cache()
 
-    def _build_discs(self, raw_entries: list[dict]) -> tuple[list[ArchiveDisc], dict[str, ArchiveDisc], dict[str, list[ArchiveDisc]]]:
+    def _build_discs(
+        self, raw_entries: list[dict], hide_non_retail: bool = True
+    ) -> tuple[list[ArchiveDisc], dict[str, ArchiveDisc], dict[str, list[ArchiveDisc]]]:
         index = _get_title_index()
         genres = discs._genres()
         all_retail: list[ArchiveDisc] = []
         for e in raw_entries:
             item_id, name = e.get("item_id"), e.get("name")
-            if not item_id or not name or is_non_retail(name):
+            if not item_id or not name:
+                continue
+            if hide_non_retail and is_non_retail(name):
                 continue
             all_retail.append(
                 _make_disc(item_id, name, int(e.get("size") or 0), e.get("md5", ""), index, genres)
@@ -469,7 +473,8 @@ class ArchiveCatalog:
             entries = raw.get("entries") or []
             if not entries:
                 return False
-            primary, by_key, groups = self._build_discs(entries)
+            hide_nr = bool(self.store.archive_config().get("hide_non_retail", True))
+            primary, by_key, groups = self._build_discs(entries, hide_non_retail=hide_nr)
             with self._lock:
                 self._discs = primary
                 self._by_key = by_key
@@ -480,6 +485,10 @@ class ArchiveCatalog:
         except (OSError, json.JSONDecodeError, TypeError, KeyError) as e:
             log.warning("Could not read Archive.org catalog cache: %s", e)
             return False
+
+    def rebuild_from_cache(self) -> None:
+        """Re-apply grouping / non-retail filtering immediately from the on-disk catalog cache."""
+        self._load_disk_cache()
 
     def _is_stale(self, configured_items: list[str]) -> bool:
         if not self._discs or self._cached_items != configured_items:
@@ -538,7 +547,8 @@ class ArchiveCatalog:
                     self._error = err_msg
                 raise ArchiveError(err_msg)
 
-            primary, by_key, groups = self._build_discs(all_raw)
+            hide_nr = bool(cfg.get("hide_non_retail", True))
+            primary, by_key, groups = self._build_discs(all_raw, hide_non_retail=hide_nr)
             try:
                 tmp = self.cache_path.with_suffix(".tmp")
                 tmp.write_text(json.dumps({"items": items, "entries": all_raw}), encoding="utf-8")

@@ -648,3 +648,6 @@ def test_archive_grouping_and_non_retail_filter(store):
     vs = cat.variants(usa.key)
     assert len(vs) == 2 and vs[0]["is_default"] and "Recommended" in vs[0]["label"]
     assert not vs[1]["is_default"]
+    # When hide_non_retail=False, demos/betas are kept too
+    _, all_inc, _ = cat._build_discs(raw, hide_non_retail=False)
+    assert len(all_inc) == 5

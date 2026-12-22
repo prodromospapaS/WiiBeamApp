@@ -49,6 +49,7 @@ ol{padding-left:22px;margin:0}li{margin-bottom:12px}progress{width:100%;height:6
    <label class="dim">Speed limit (KB/s, 0 = unlimited): <input type="number" id="archSpeed" min="0" max="100000" step="100" style="width:100px"></label>
    <label class="dim">Auto-delete ready packages (days, 0 = off): <input type="number" id="archAutoDel" min="0" max="365" style="width:80px"></label>
    <label class="dim"><input type="checkbox" id="archNotify"> Notify on completion</label>
+   <label class="dim"><input type="checkbox" id="archHideNR"> Hide demos, betas &amp; non-retail</label>
   </div>
   <button id="archSaveSettings" class="plain">Save catalog settings</button>
  </div>
@@ -199,6 +200,7 @@ function renderArchive(){
  if(document.activeElement!==$("archSpeed"))$("archSpeed").value=String(a.speed_limit_kbps||0);
  if(document.activeElement!==$("archAutoDel"))$("archAutoDel").value=String(a.auto_delete_days||0);
  $("archNotify").checked=a.notify_enabled!==false;
+ $("archHideNR").checked=a.hide_non_retail!==false;
 
  const sig=JSON.stringify([a.enabled,a.count,a.updated,a.regions,a.loading]);
  if(sig!==archSig){archSig=sig;loadArchiveGames().catch(()=>{})}
@@ -268,7 +270,8 @@ $("archSaveSettings").onclick=act(async()=>{
  const speed_limit_kbps=Math.max(0,parseInt($("archSpeed").value||"0",10)||0);
  const auto_delete_days=Math.max(0,parseInt($("archAutoDel").value||"0",10)||0);
  const notify_enabled=$("archNotify").checked;
- await api("archive/config","POST",JSON.stringify({regions,items,speed_limit_kbps,auto_delete_days,notify_enabled}));
+ const hide_non_retail=$("archHideNR").checked;
+ await api("archive/config","POST",JSON.stringify({regions,items,speed_limit_kbps,auto_delete_days,notify_enabled,hide_non_retail}));
  $("archNotice").className="ok";$("archNotice").textContent="Saved catalog settings.";
 });
 $("archSearch").oninput=()=>{clearTimeout(archTimer);archTimer=setTimeout(()=>{archPage=0;loadArchiveGames().catch(e=>$("error").textContent=e.message)},200)};

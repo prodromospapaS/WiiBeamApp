@@ -196,6 +196,7 @@ class Store:
             "auto_delete_days": 0,
             "speed_limit_kbps": 0,
             "notify_enabled": True,
+            "hide_non_retail": True,
             "email": "",
             "screenname": "",
             "logged_in_user": "",
@@ -223,6 +224,7 @@ class Store:
         auto_delete_days: int | None = None,
         speed_limit_kbps: int | None = None,
         notify_enabled: bool | None = None,
+        hide_non_retail: bool | None = None,
     ) -> dict:
         with self._lock:
             cfg = self.archive_config()
@@ -244,6 +246,8 @@ class Store:
                 cfg["speed_limit_kbps"] = max(0, min(100_000, int(speed_limit_kbps)))
             if notify_enabled is not None:
                 cfg["notify_enabled"] = bool(notify_enabled)
+            if hide_non_retail is not None:
+                cfg["hide_non_retail"] = bool(hide_non_retail)
             self._save_archive_config(cfg)
             return cfg
 
@@ -282,6 +286,7 @@ class Store:
             "auto_delete_days": int(cfg.get("auto_delete_days") or 0),
             "speed_limit_kbps": int(cfg.get("speed_limit_kbps") or 0),
             "notify_enabled": bool(cfg.get("notify_enabled", True)),
+            "hide_non_retail": bool(cfg.get("hide_non_retail", True)),
             "authenticated": authed,
             "account": (cfg.get("screenname") or cfg.get("email") or "") if authed else "",
         }

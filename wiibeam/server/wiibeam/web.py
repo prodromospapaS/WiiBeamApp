@@ -339,11 +339,14 @@ async def archive_config(request):
     auto_delete_days = body["auto_delete_days"] if "auto_delete_days" in body else None
     speed_limit_kbps = body["speed_limit_kbps"] if "speed_limit_kbps" in body else None
     notify_enabled = body["notify_enabled"] if "notify_enabled" in body else None
+    hide_non_retail = body["hide_non_retail"] if "hide_non_retail" in body else None
     cfg = store.set_archive_settings(
         enabled=enabled, items=items, regions=regions,
         auto_delete_days=auto_delete_days, speed_limit_kbps=speed_limit_kbps,
-        notify_enabled=notify_enabled,
+        notify_enabled=notify_enabled, hide_non_retail=hide_non_retail,
     )
+    if hide_non_retail is not None:
+        await asyncio.to_thread(jobs.archive.rebuild_from_cache)
     if auto_delete_days is not None:
         jobs.cleanup_expired()
     if cfg.get("enabled"):
