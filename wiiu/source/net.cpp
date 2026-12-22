@@ -69,8 +69,16 @@ struct Request {
         curl_easy_setopt(c, CURLOPT_TCP_NODELAY, 1L);
         curl_easy_setopt(c, CURLOPT_SOCKOPTFUNCTION,
                          +[](void *, curl_socket_t fd, curlsocktype) -> int {
+#ifdef __WIIU__
+                             int one = 1;
                              int rcv = 128 * 1024;
+                             setsockopt(fd, SOL_SOCKET, SO_WINSCALE, &one, sizeof(one));
+                             setsockopt(fd, SOL_SOCKET, SO_TCPSACK, &one, sizeof(one));
+                             setsockopt(fd, SOL_SOCKET, SO_NOSLOWSTART, &one, sizeof(one));
                              setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcv, sizeof(rcv));
+#else
+                             (void) fd;
+#endif
                              return CURL_SOCKOPT_OK;
                          });
         // Redirects are not followed, so the console key is only ever sent to the address the user typed.
