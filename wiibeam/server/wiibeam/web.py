@@ -308,6 +308,24 @@ async def base_import(request):
     return web.json_response({})
 
 
+async def base_upload(request):
+    """Accept a user-supplied base title .zip (code/content/meta), validate fw.img immediately."""
+    store = request.app[STORE]
+    tmp = store.data / "base_upload.zip"
+    size = 0
+    try:
+        with tmp.open("wb") as f:
+            async for chunk in request.content.iter_chunked(256 * 1024):
+                size += len(chunk)
+                if size > 512 * 1024 * 1024:
+                    raise StoreError("The base title archive is too large.")
+                f.write(chunk)
+        await asyncio.to_thread(store.base_import_zip, tmp)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return web.json_response({})
+
+
 async def set_remote_library(request):
     body = await request.json()
     request.app[STORE].set_remote_library(str(body.get("url", "")))
@@ -454,7 +472,7 @@ def admin_app(store: Store, jobs: JobQueue, integration, allow: str | None = ING
         web.get("/", index), web.get("/api/overview", overview), web.get("/api/qr", qr_code),
         web.get("/api/covers/{id:[A-Z0-9]{6}}", cover), web.post("/api/code", new_code),
         web.delete("/api/consoles/{id}", console_delete), web.post("/api/integration", install_integration),
-        web.post("/api/base-import", base_import),
+        web.post("/api/base-import", base_import), web.post("/api/base-upload", base_upload),
         web.post("/api/remote-library", set_remote_library),
         web.get("/api/archive/games", archive_games), web.get("/api/archive/variants/{key}", archive_variants),
         web.post("/api/archive/config", archive_config),

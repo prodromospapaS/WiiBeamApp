@@ -9,6 +9,7 @@ import secrets
 import shutil
 import threading
 import time
+import zipfile
 from pathlib import Path, PurePosixPath
 
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -150,6 +151,7 @@ class Store:
         return target
 
     def base_finish(self) -> None:
+        from . import firmware
         missing = [f for f in BASE_REQUIRED if not (self._base_new / f).is_file()]
         if not list((self._base_new / "code").glob("*.rpx")):
             missing.append("code/*.rpx")
@@ -157,9 +159,38 @@ class Store:
             raise StoreError("The base title is incomplete: " + ", ".join(missing))
         if (self._base_new / "code/htk.bin").stat().st_size != 16:
             raise StoreError("code/htk.bin is not a 16 byte key.")
+        fw_bytes = (self._base_new / "code/fw.img").read_bytes()
+        if not firmware.is_compatible(fw_bytes):
+            raise StoreError(
+                "This base title's fw.img is not compatible with WiiBeam. "
+                "Pick a different Wii Virtual Console title (or upload a compatible base .zip)."
+            )
         (self._base_new / "content").mkdir(exist_ok=True)
         shutil.rmtree(self.base, ignore_errors=True)
         self._base_new.rename(self.base)
+
+    def base_import_zip(self, zip_path: Path) -> None:
+        """Extract code/content/meta from a user-supplied base title .zip safely."""
+        self.base_begin()
+        try:
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    parts = PurePosixPath(info.filename.replace("\\", "/")).parts
+                    # Allow an optional single wrapper folder (e.g. BaseTitle/code/fw.img).
+                    idx = next((i for i, p in enumerate(parts) if p in BASE_FOLDERS), -1)
+                    if idx < 0:
+                        continue
+                    rel = "/".join(parts[idx:])
+                    if rel.lower().endswith(".nfs"):
+                        continue
+                    target = self.base_target(rel)
+                    with zf.open(info, "r") as src, target.open("wb") as dst:
+                        shutil.copyfileobj(src, dst)
+        except zipfile.BadZipFile as e:
+            raise StoreError(f"The base title archive is not a valid ZIP file ({e}).") from e
+        self.base_finish()
 
     def base_import(self) -> None:
         """Use a base title the user copied to share/wiibeam/base instead of sending it from the console."""

@@ -651,3 +651,34 @@ def test_archive_grouping_and_non_retail_filter(store):
     # When hide_non_retail=False, demos/betas are kept too
     _, all_inc, _ = cat._build_discs(raw, hide_non_retail=False)
     assert len(all_inc) == 5
+
+
+def test_firmware_already_patched_and_base_zip(store, tmp_path):
+    import zipfile
+    make_disc.base_title(tmp_path / "base")
+    fw = (tmp_path / "base/code/fw.img").read_bytes()
+    patched = firmware.patch(fw, "gamepad_cc")
+    assert firmware.is_compatible(fw) and firmware.is_compatible(patched)
+    # Re-patching an already-patched fw.img succeeds seamlessly
+    assert firmware.patch(patched, "gamepad_cc") == patched
+    assert not firmware.is_compatible(bytes(100))
+
+    # Build a wrapped base title ZIP and import it
+    zpath = tmp_path / "base.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        for p in (tmp_path / "base").rglob("*"):
+            if p.is_file():
+                zf.write(p, f"MyBase/{p.relative_to(tmp_path / 'base').as_posix()}")
+    store.base_import_zip(zpath)
+    assert store.base_ready()
+
+    # Incompatible fw.img is rejected immediately during base_finish()
+    bad_zip = tmp_path / "bad.zip"
+    (tmp_path / "base/code/fw.img").write_bytes(bytes(100))
+    with zipfile.ZipFile(bad_zip, "w") as zf:
+        for p in (tmp_path / "base").rglob("*"):
+            if p.is_file():
+                zf.write(p, p.relative_to(tmp_path / "base").as_posix())
+    with pytest.raises(StoreError, match="not compatible"):
+        store.base_import_zip(bad_zip)
+    assert store.base_ready()  # existing working base stays intact

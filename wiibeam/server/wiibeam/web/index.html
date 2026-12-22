@@ -225,8 +225,11 @@ function render(){const s=state,left=Math.max(0,Math.ceil((codeEnds-Date.now())/
    ...(code?[el("p",{id:"code"},code),el("p",{className:"dim"},"Valid for "+left+" more minutes, for one console.")]:[]),
    ...(qrPayload?[el("div",{style:"margin:10px 0"},el("img",{src:"api/qr?text="+encodeURIComponent(qrPayload),alt:"QR code for Wii U setup",width:220,height:220,style:"display:block;background:#fff;padding:6px;border-radius:8px;border:1px solid var(--line)"}),el("div",{className:"dim",style:"margin-top:4px"},code?"Scan to fill both IP address and pairing code":"Scan to fill IP address (create a pairing code to include both)"))]:[]),
    el("button",{onclick:act(async()=>{const c=await api("code","POST");code=c.code;codeEnds=Date.now()+c.seconds*1000})},code?"New code":"Create pairing code")),
-  step(s.base&&s.keys,"Base title and console keys",el("p",{className:"dim"},"The Wii U app copies these from your own console during its setup. If no Wii title is installed there, copy the folders of one you dumped to share/wiibeam/base and import it."),
-   ...(s.base?[]:[el("button",{className:"plain",onclick:act(()=>api("base-import","POST"))},"Import from share")]))]);
+  step(s.base&&s.keys,"Base title and console keys",el("p",{className:"dim"},"The Wii U app copies these from your own console during its setup. If no compatible Wii title is installed there, upload a base title .zip (code/content/meta) or copy its folders to share/wiibeam/base."),
+   ...(s.base?[]:[el("div",{className:"bar",style:"margin-top:6px"},
+     el("input",{type:"file",id:"baseZip",accept:".zip",ariaLabel:"Base title ZIP"}),
+     el("button",{className:"plain",onclick:act(async()=>{const f=$("baseZip").files[0];if(!f)throw Error("Choose a base title .zip file first.");await api("base-upload","POST",f)})},"Upload base .zip"),
+     el("button",{className:"plain",onclick:act(()=>api("base-import","POST"))},"Import from share"))]))]);
  renderArchive();
  draw("games",[s.games,s.modes,s.problems,s.base&&s.keys],()=>[...s.games.map(g=>{
    const pick=el("select",{ariaLabel:"Controller mode for "+g.title,onchange:()=>chosen[g.key]=pick.value},...Object.entries(s.modes).map(([v,t])=>el("option",{value:v},t)));

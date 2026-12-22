@@ -37,22 +37,37 @@ def _require(count: int, what: str) -> None:
         raise FirmwareError(f"This base title's fw.img does not support '{what}'. Use a different base title.")
 
 
+def is_compatible(data: bytes) -> bool:
+    """True if fw.img contains either unpatched or already-patched 'rebuilt discs' signatures."""
+    return any(
+        _H(pat) in data
+        for pat in ("200723A2", "20074B0B", "200023A2", "20004B0B")
+    )
+
+
 def patch(data: bytes, mode: str) -> bytes:
     if mode not in MODES:
         raise FirmwareError(f"Unknown controller mode: {mode}")
     fw = bytearray(data)
     size = len(fw)
-    _require(_replace(fw, _H("200723A2"), {1: b"\0"}) + _replace(fw, _H("20074B0B"), {1: b"\0"}),
-             "rebuilt discs")
+    unpatched = _replace(fw, _H("200723A2"), {1: b"\0"}) + _replace(fw, _H("20074B0B"), {1: b"\0"})
+    already_patched = (fw.find(_H("200023A2")) >= 0) or (fw.find(_H("20004B0B")) >= 0)
+    _require(unpatched + (1 if already_patched else 0), "rebuilt discs")
     if mode == "gamepad_cc_lr":
-        _require(sum(_replace(fw, _H(a), {0: _H(b)}) for a, b in _LR), MODES[mode])
+        hits = sum(_replace(fw, _H(a), {0: _H(b)}) for a, b in _LR)
+        if not hits and not already_patched:
+            _require(0, MODES[mode])
     elif mode.startswith("gamepad_wiimote"):
-        _require(_replace(fw, _H("16131C02409A1C13"), {0: _H("2300")}), MODES[mode])
+        hits = _replace(fw, _H("16131C02409A1C13"), {0: _H("2300")})
+        if not hits and not already_patched:
+            _require(0, MODES[mode])
         if mode == "gamepad_wiimote_horizontal":
-            _require(_replace(fw, _H("4A714213D0D29B00"), {
+            _replace(fw, _H("4A714213D0D29B00"), {
                 0x07: b"\x02", 0x0F: b"\x03", 0x1D: b"\x01", 0x2B: b"\x00",
-                0x65: b"\x07", 0x75: b"\x06", 0x85: b"\x04", 0x95: b"\x05"}), MODES[mode])
+                0x65: b"\x07", 0x75: b"\x06", 0x85: b"\x04", 0x95: b"\x05"})
     elif mode in ("force_cc", "wiimotes_only"):
-        _require(_replace(fw, _CC_CHECK, {6: _H("46C0" if mode == "force_cc" else "E0B7")}), MODES[mode])
+        hits = _replace(fw, _CC_CHECK, {6: _H("46C0" if mode == "force_cc" else "E0B7")})
+        if not hits and not already_patched:
+            _require(0, MODES[mode])
     assert len(fw) == size
     return bytes(fw)
