@@ -25,6 +25,8 @@ log = logging.getLogger(__name__)
 CATALOG_CACHE_FILE = "archive_catalog.json"
 CATALOG_MAX_AGE_DAYS = 7
 CHUNK_SIZE = 256 * 1024
+PARALLEL_CONNECTIONS = 4
+PARALLEL_MIN_SIZE = 16 * 1024 * 1024
 USER_AGENT = "WiiBeam/2.0 (https://archive.org)"
 
 REGION_TAGS = (
@@ -652,7 +654,19 @@ def download_and_extract(
 
     url = f"{download_base.rstrip('/')}/{disc.item_id}/{urllib.parse.quote(disc.name, safe='')}"
     if not zip_path.exists() or (disc.size and zip_path.stat().st_size != disc.size):
-        _download_zip(url, disc.size, part_path, zip_path, cfg, progress, cancel)
+        ranges_path = part_path.with_name(part_path.name + ".ranges")
+        use_parallel = (
+            disc.size >= PARALLEL_MIN_SIZE
+            and (ranges_path.exists() or not part_path.exists())
+        )
+        if use_parallel:
+            used = _download_zip_parallel(
+                url, disc.size, part_path, ranges_path, zip_path, cfg, progress, cancel
+            )
+            if not used:
+                _download_zip(url, disc.size, part_path, zip_path, cfg, progress, cancel)
+        else:
+            _download_zip(url, disc.size, part_path, zip_path, cfg, progress, cancel)
 
     try:
         extracted = _extract_disc_from_zip(zip_path, downloads_dir, dest_prefix, progress, cancel)
@@ -666,6 +680,211 @@ def download_and_extract(
         zip_path.unlink(missing_ok=True)
 
     return extracted
+
+
+def _download_zip_parallel(
+    url: str,
+    expected_size: int,
+    part_path: Path,
+    ranges_path: Path,
+    zip_path: Path,
+    cfg: dict,
+    progress: Callable[[str, float], None],
+    cancel: threading.Event,
+    connections: int = PARALLEL_CONNECTIONS,
+) -> bool:
+    """Download a large zip using multiple concurrent HTTP Range streams with resume support.
+
+    Returns False if the server does not support byte ranges (caller falls back to single stream).
+    """
+    sess = build_session(cfg)
+    try:
+        probe = sess.get(url, headers={"Range": "bytes=0-0"}, stream=True, timeout=30, allow_redirects=True)
+    except requests.RequestException as e:
+        raise ArchiveError(f"Failed to connect to Archive.org: {e}") from e
+
+    with probe:
+        ct = (probe.headers.get("Content-Type") or "").lower()
+        if probe.status_code in (401, 403) or "text/html" in ct:
+            raise ArchiveAuthError(
+                "Archive.org requires sign-in to download this game. "
+                "Sign in with your Archive.org account on the WiiBeam page in Home Assistant."
+            )
+        if probe.status_code != 206:
+            return False
+        cr = probe.headers.get("Content-Range", "")
+        if "/" in cr and cr.rsplit("/", 1)[1].isdigit():
+            total = int(cr.rsplit("/", 1)[1])
+        else:
+            total = expected_size
+        if total <= 0:
+            return False
+
+    # Load or initialize per-connection [cur, end] ranges.
+    segments: list[list[int]] = []
+    if ranges_path.exists() and part_path.exists():
+        try:
+            saved = json.loads(ranges_path.read_text(encoding="utf-8"))
+            if saved.get("total") == total and isinstance(saved.get("segments"), list):
+                segments = [[int(s[0]), int(s[1])] for s in saved["segments"]]
+        except (OSError, json.JSONDecodeError, ValueError, TypeError, KeyError):
+            segments = []
+
+    if not segments:
+        n = max(1, min(connections, total))
+        step = total // n
+        for i in range(n):
+            start = i * step
+            end = (total - 1) if i == n - 1 else (start + step - 1)
+            segments.append([start, end])
+        with part_path.open("wb") as f:
+            f.truncate(total)
+        ranges_path.write_text(json.dumps({"total": total, "segments": segments}), encoding="utf-8")
+
+    # Track exact bytes already downloaded per segment relative to full span.
+    rem_initial = sum(max(0, s[1] - s[0] + 1) for s in segments)
+    done_bytes = total - rem_initial
+
+    file_lock = threading.Lock()
+    state_lock = threading.Lock()
+    stop_event = threading.Event()
+    errors: list[Exception] = []
+    range_unsupported = threading.Event()
+    last_save = [time.monotonic()]
+    t0 = [time.monotonic()]
+    bytes_since_t0 = [0]
+    speed = [0.0]
+
+    def _save_ranges() -> None:
+        try:
+            tmp = ranges_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"total": total, "segments": segments}), encoding="utf-8")
+            tmp.replace(ranges_path)
+        except OSError:
+            pass
+
+    def _worker(idx: int, fh) -> None:
+        nonlocal done_bytes
+        w_sess = build_session(cfg)
+        try:
+            with state_lock:
+                cur, end = segments[idx]
+            if cur > end:
+                return
+            for attempt in range(4):
+                if cancel.is_set() or stop_event.is_set():
+                    return
+                try:
+                    r = w_sess.get(
+                        url,
+                        headers={"Range": f"bytes={cur}-{end}"},
+                        stream=True,
+                        timeout=30,
+                        allow_redirects=True,
+                    )
+                except requests.RequestException as e:
+                    if attempt == 3:
+                        raise ArchiveError(f"Failed to connect to Archive.org: {e}") from e
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+
+                with r:
+                    ct = (r.headers.get("Content-Type") or "").lower()
+                    if r.status_code in (401, 403) or "text/html" in ct:
+                        raise ArchiveAuthError(
+                            "Archive.org requires sign-in to download this game. "
+                            "Sign in with your Archive.org account on the WiiBeam page in Home Assistant."
+                        )
+                    if r.status_code == 200:
+                        range_unsupported.set()
+                        stop_event.set()
+                        return
+                    if r.status_code != 206:
+                        if attempt == 3:
+                            raise ArchiveError(f"Archive.org download failed (HTTP {r.status_code}).")
+                        time.sleep(1.5 * (attempt + 1))
+                        continue
+
+                    try:
+                        for chunk in r.iter_content(chunk_size=CHUNK_SIZE):
+                            if cancel.is_set() or stop_event.is_set():
+                                return
+                            if not chunk:
+                                continue
+                            remaining = end - cur + 1
+                            if remaining <= 0:
+                                break
+                            if len(chunk) > remaining:
+                                chunk = chunk[:remaining]
+                            with file_lock:
+                                fh.seek(cur)
+                                fh.write(chunk)
+                            cur += len(chunk)
+                            with state_lock:
+                                segments[idx][0] = cur
+                                done_bytes += len(chunk)
+                                bytes_since_t0[0] += len(chunk)
+                                now = time.monotonic()
+                                dt = now - t0[0]
+                                if dt >= 0.4:
+                                    speed[0] = bytes_since_t0[0] / dt
+                                    t0[0] = now
+                                    bytes_since_t0[0] = 0
+                                    sp = _fmt_speed(speed[0])
+                                    pct = min(100, done_bytes * 100 // total)
+                                    label = (
+                                        f"Downloading from Archive.org ({pct}%"
+                                        + (f", {sp}" if sp else "")
+                                        + f", {len(segments)}x)"
+                                    )
+                                    progress(label, 0.20 * min(done_bytes, total) / total)
+                                if now - last_save[0] >= 2.0:
+                                    _save_ranges()
+                                    last_save[0] = now
+                            if cur > end:
+                                return
+                    except requests.RequestException:
+                        if attempt == 3:
+                            raise
+                        time.sleep(1.5 * (attempt + 1))
+                        continue
+            if cur <= end and not cancel.is_set() and not stop_event.is_set():
+                raise ArchiveError(f"Download ended early ({done_bytes:,} / {total:,} bytes). Try again to resume.")
+        except Exception as e:
+            with state_lock:
+                errors.append(e)
+            stop_event.set()
+        finally:
+            w_sess.close()
+
+    with part_path.open("r+b") as fh:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(segments)) as pool:
+            futs = [pool.submit(_worker, i, fh) for i in range(len(segments))]
+            concurrent.futures.wait(futs)
+
+    with state_lock:
+        _save_ranges()
+
+    if range_unsupported.is_set():
+        ranges_path.unlink(missing_ok=True)
+        part_path.unlink(missing_ok=True)
+        return False
+
+    if cancel.is_set():
+        raise convert.Cancelled
+
+    if errors:
+        raise errors[0]
+
+    rem = sum(max(0, s[1] - s[0] + 1) for s in segments)
+    if rem > 0 or part_path.stat().st_size < total:
+        raise ArchiveError(
+            f"Download ended early ({total - rem:,} / {total:,} bytes). Try again to resume where it left off."
+        )
+
+    ranges_path.unlink(missing_ok=True)
+    part_path.replace(zip_path)
+    return True
 
 
 def _download_zip(

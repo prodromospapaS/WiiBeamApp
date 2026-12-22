@@ -526,3 +526,65 @@ async def _archive_api_check(store, jobs, mk):
         auth = {"Authorization": "Bearer " + (await r.text()).strip().split("\t")[1]}
         lines = (await (await c.get("/v1/games", headers=auth)).text()).strip().splitlines()
         assert len(lines) == 1 and lines[0].startswith(mk.key + "\tRMCE01\t")
+
+
+def test_archive_parallel_download_and_resume(tmp_path):
+    import http.server
+    import json
+    import socketserver
+
+    payload = bytes(i % 251 for i in range(64 * 1024))
+    seen_ranges = []
+    lock = threading.Lock()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            rng = self.headers.get("Range", "")
+            with lock:
+                seen_ranges.append(rng)
+            if rng.startswith("bytes="):
+                start_s, end_s = rng.split("=", 1)[1].split("-", 1)
+                start = int(start_s)
+                end = int(end_s) if end_s else len(payload) - 1
+                chunk = payload[start:end + 1]
+                self.send_response(206)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+            else:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    class ThreadedServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+        daemon_threads = True
+
+    with ThreadedServer(("127.0.0.1", 0), Handler) as srv:
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            url = f"http://127.0.0.1:{srv.server_address[1]}/game.zip"
+            part = tmp_path / "game.zip.part"
+            ranges = tmp_path / "game.zip.part.ranges"
+            out = tmp_path / "game.zip"
+            # Pre-seed first segment already half-downloaded to test resume.
+            part.write_bytes(payload[:8192] + bytes(len(payload) - 8192))
+            ranges.write_text(json.dumps({
+                "total": len(payload),
+                "segments": [[8192, 16383], [16384, 32767], [32768, 49151], [49152, 65535]],
+            }))
+            ok = archive._download_zip_parallel(
+                url, len(payload), part, ranges, out, {}, lambda _m, _p: None, threading.Event(), connections=4
+            )
+            assert ok and out.read_bytes() == payload
+            assert not ranges.exists() and not part.exists()
+            assert "bytes=8192-16383" in seen_ranges
+            assert "bytes=49152-65535" in seen_ranges
+        finally:
+            srv.shutdown()
