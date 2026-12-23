@@ -38,6 +38,7 @@ bool keepDownloads = false; // keep disc images in wiibeam/downloads after insta
 int defaultTarget = 0; // 0 = ask, 1 = USB, 2 = console memory
 std::string defaultMode;
 ui::LibraryState library;
+ui::LibraryState wiiuLibrary; // Wii U (NUS) tab favorites and installed marks, persisted alongside library
 archive::Account account;
 archive::Catalog catalog{HOME};
 
@@ -110,7 +111,8 @@ void saveSettings() {
                              "\ntarget=" + std::to_string(defaultTarget) + "\nmode=" + defaultMode +
                              "\nhide_installed=" + (library.hideInstalled ? "1" : "0") + "\nregion=" + library.region +
                              "\ngenre=" + library.genre + "\nfavorites=" + joined(library.favorites) +
-                             "\ninstalled=" + joined(library.installed) + "\nkeep_downloads=" + (keepDownloads ? "1" : "0") + "\n";
+                             "\ninstalled=" + joined(library.installed) + "\nkeep_downloads=" + (keepDownloads ? "1" : "0") +
+                             "\nwiiu_favorites=" + joined(wiiuLibrary.favorites) + "\nwiiu_installed=" + joined(wiiuLibrary.installed) + "\n";
     if (!writeText(HOME + "/wiiu.txt", text)) throw Error("Settings could not be saved to the SD card.");
 }
 
@@ -142,6 +144,8 @@ void loadSettings() {
         else if (k == "favorites") library.favorites = set();
         else if (k == "installed") library.installed = set();
         else if (k == "keep_downloads") keepDownloads = v == "1";
+        else if (k == "wiiu_favorites") wiiuLibrary.favorites = set();
+        else if (k == "wiiu_installed") wiiuLibrary.installed = set();
     }
 }
 
@@ -678,7 +682,7 @@ void downloadAndInstallWiiU(const nus::Entry &entry) {
 }
 
 ui::Result showWiiU() {
-    static ui::LibraryState wiiuState;
+    ui::LibraryState &wiiuState = wiiuLibrary;
     auto entries = nus::loadList(NUS_LIST);
     while (ui::running()) {
         if (entries.empty()) {
@@ -735,11 +739,14 @@ ui::Result showWiiU() {
             if (gp.favoriteToggled) {
                 if (wiiuState.favorites.count(selected.titleId)) wiiuState.favorites.erase(selected.titleId);
                 else wiiuState.favorites.insert(selected.titleId);
+                trySaveSettings();
                 continue;
             }
             if (gp.mode >= 0) {
-                if (attempt(selected.name, [&] { downloadAndInstallWiiU(selected); }))
+                if (attempt(selected.name, [&] { downloadAndInstallWiiU(selected); })) {
                     wiiuState.installed.insert(selected.titleId);
+                    trySaveSettings();
+                }
                 sdFreeNow = sdFree();
             }
             break;
