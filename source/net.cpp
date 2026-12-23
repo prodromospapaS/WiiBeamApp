@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,6 +12,7 @@
 #include <curl/curl.h>
 #include <exception>
 #include <fcntl.h>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -36,7 +38,7 @@ constexpr size_t CHUNK = 256 * 1024;
 int tuneSocket(void *, [[maybe_unused]] curl_socket_t fd, curlsocktype) {
 #ifdef __WIIU__
     int one = 1;
-    int receive = 128 * 1024;
+    int receive = 256 * 1024;
     setsockopt(fd, SOL_SOCKET, SO_WINSCALE, &one, sizeof one);
     setsockopt(fd, SOL_SOCKET, SO_TCPSACK, &one, sizeof one);
     setsockopt(fd, SOL_SOCKET, SO_NOSLOWSTART, &one, sizeof one);
@@ -354,23 +356,33 @@ struct SingleWrite {
     const std::function<void(uint64_t, uint64_t)> *progress;
     const std::function<bool()> *proceed;
     double lastReport;
+    std::vector<char> buf;
     bool bad = false;
     int err = 0;
     bool html = false;
+
+    bool flush() {
+        size_t at = 0;
+        while (at < buf.size()) {
+            const size_t step = std::min<size_t>(CHUNK, buf.size() - at);
+            ssize_t w = ::write(fd, buf.data() + at, step);
+            if (w <= 0) {
+                bad = true;
+                err = errno;
+                return false;
+            }
+            at += (size_t) w;
+        }
+        buf.clear();
+        return true;
+    }
 };
 
 size_t toFileSingle(char *p, size_t, size_t n, void *self) {
     auto *s = static_cast<SingleWrite *>(self);
     if (!(*s->proceed)()) return 0;
-    for (size_t at = 0; at < n;) {
-        ssize_t w = ::write(s->fd, p + at, n - at);
-        if (w <= 0) {
-            s->bad = true;
-            s->err = errno;
-            return 0;
-        }
-        at += (size_t) w;
-    }
+    s->buf.insert(s->buf.end(), p, p + n);
+    if (s->buf.size() >= CHUNK && !s->flush()) return 0;
     s->done += n;
     double t = now();
     if (t - s->lastReport >= 0.25) {
@@ -401,10 +413,12 @@ bool downloadSingle(const std::string &url, const std::string &partPath, uint64_
     if (hdrs) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs.get());
     curl_easy_setopt(c, CURLOPT_URL, url.c_str());
     if (resume) curl_easy_setopt(c, CURLOPT_RESUME_FROM_LARGE, (curl_off_t) resume);
-    SingleWrite s{fd, resume, size, &progress, &proceed, 0, false, 0, false};
+    SingleWrite s{fd, resume, size, &progress, &proceed, 0, {}, false, 0, false};
+    s.buf.reserve(CHUNK + 64 * 1024);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &s);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +toFileSingle);
     CURLcode e = curl_easy_perform(c);
+    if (e == CURLE_OK && !s.buf.empty()) s.flush();
     long status = 0;
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
     bool html = looksLikeLoginPage(c);
@@ -421,6 +435,238 @@ bool downloadSingle(const std::string &url, const std::string &partPath, uint64_
     progress(s.done, size ? size : s.done);
     return true;
 }
+
+#ifdef __WIIU__
+// Parallel chunk downloader with strictly sequential SD writes. Fetches 2 MB ranges in parallel into a small RAM
+// window and writes them in order in 256 KB blocks — full Ethernet speed, zero seeks past EOF, clean byte-prefix resume.
+constexpr uint64_t WINDOW_CHUNK = 2 * 1024 * 1024;
+constexpr uint64_t WINDOW_SLOTS = 8;
+
+struct WindowDownload {
+    std::string url;
+    uint64_t baseOffset = 0;
+    uint64_t total = 0;
+    uint64_t numChunks = 0;
+    const std::vector<std::string> *headers = nullptr;
+    const std::function<void(uint64_t, uint64_t)> *progress = nullptr;
+    const std::function<bool()> *proceed = nullptr;
+
+    std::mutex lock;
+    std::condition_variable cv;
+    uint64_t nextAssign = 0;
+    uint64_t nextWrite = 0;
+    uint64_t received = 0;
+    double lastReport = 0;
+    std::map<uint64_t, std::vector<char>> ready;
+    std::atomic<bool> stop{false};
+    std::atomic<bool> rangeIgnored{false};
+    std::atomic<bool> authNeeded{false};
+    std::exception_ptr error;
+};
+
+struct ChunkTarget {
+    WindowDownload *wd;
+    std::vector<char> *buf;
+    size_t expected;
+    size_t added = 0;
+};
+
+size_t toWindowChunk(char *p, size_t, size_t n, void *self) {
+    auto *t = static_cast<ChunkTarget *>(self);
+    WindowDownload *wd = t->wd;
+    if (wd->stop || !(*wd->proceed)()) return 0;
+    size_t room = t->expected > t->buf->size() ? t->expected - t->buf->size() : 0;
+    size_t take = std::min(n, room);
+    if (take > 0) {
+        t->buf->insert(t->buf->end(), p, p + take);
+        t->added += take;
+        std::lock_guard guard(wd->lock);
+        wd->received += take;
+        double nowT = now();
+        if (nowT - wd->lastReport >= 0.2) {
+            wd->lastReport = nowT;
+            (*wd->progress)(wd->received, wd->total);
+        }
+    }
+    return take;
+}
+
+void runWindowWorker(WindowDownload *wd) {
+    CURL *c = curl_easy_init();
+    if (!c) return;
+    Headers hdrs = makeHeaders(*wd->headers);
+    while (true) {
+        uint64_t idx = 0;
+        {
+            std::unique_lock guard(wd->lock);
+            while (!(wd->stop || !(*wd->proceed)() || wd->nextAssign >= wd->numChunks ||
+                     (wd->nextAssign - wd->nextWrite) < WINDOW_SLOTS)) {
+                wd->cv.wait_for(guard, std::chrono::milliseconds(150));
+            }
+            if (wd->stop || !(*wd->proceed)() || wd->nextAssign >= wd->numChunks) break;
+            idx = wd->nextAssign++;
+        }
+        const uint64_t start = wd->baseOffset + idx * WINDOW_CHUNK;
+        const uint64_t end = std::min(start + WINDOW_CHUNK, wd->total) - 1;
+        const size_t expected = (size_t) (end - start + 1);
+        std::vector<char> buf;
+        buf.reserve(expected);
+        bool ok = false;
+
+        for (int attempt = 0; attempt < 4; attempt++) {
+            if (wd->stop || !(*wd->proceed)()) break;
+            buf.clear();
+            curl_easy_reset(c);
+            try {
+                applyCommon(c);
+            } catch (...) {
+                std::lock_guard guard(wd->lock);
+                if (!wd->error) wd->error = std::current_exception();
+                wd->stop = true;
+                wd->cv.notify_all();
+                break;
+            }
+            if (hdrs) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs.get());
+            curl_easy_setopt(c, CURLOPT_URL, wd->url.c_str());
+            std::string range = std::to_string(start) + "-" + std::to_string(end);
+            curl_easy_setopt(c, CURLOPT_RANGE, range.c_str());
+            ChunkTarget target{wd, &buf, expected, 0};
+            curl_easy_setopt(c, CURLOPT_WRITEDATA, &target);
+            curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +toWindowChunk);
+            CURLcode e = curl_easy_perform(c);
+            long status = 0;
+            curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+            bool html = looksLikeLoginPage(c);
+
+            if (status == 401 || status == 403 || (status == 200 && html)) {
+                wd->authNeeded = true;
+                wd->stop = true;
+                wd->cv.notify_all();
+                break;
+            }
+            if (status == 200) {
+                wd->rangeIgnored = true;
+                wd->stop = true;
+                wd->cv.notify_all();
+                break;
+            }
+            if (wd->stop || !(*wd->proceed)()) break;
+            if (e == CURLE_OK && status == 206 && buf.size() == expected) {
+                ok = true;
+                break;
+            }
+            if (target.added > 0) {
+                std::lock_guard guard(wd->lock);
+                wd->received = wd->received > target.added ? wd->received - target.added : 0;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(400 * (attempt + 1)));
+        }
+
+        if (ok) {
+            std::lock_guard guard(wd->lock);
+            wd->ready.emplace(idx, std::move(buf));
+            wd->cv.notify_all();
+        } else {
+            std::lock_guard guard(wd->lock);
+            if (!wd->stop && (*wd->proceed)() && !wd->error)
+                wd->error = std::make_exception_ptr(Error("The download stopped early. Try again to continue it."));
+            wd->stop = true;
+            wd->cv.notify_all();
+            break;
+        }
+    }
+    curl_easy_cleanup(c);
+}
+
+bool downloadParallelSequential(const std::string &url, const std::string &partPath, uint64_t size, int connections,
+                                const std::vector<std::string> &headers,
+                                const std::function<void(uint64_t, uint64_t)> &progress,
+                                const std::function<bool()> &proceed) {
+    struct stat st {};
+    uint64_t resume = stat(partPath.c_str(), &st) == 0 ? (uint64_t) st.st_size : 0;
+    if (resume > size) {
+        resume = 0;
+        remove(partPath.c_str());
+    }
+    if (resume == size) {
+        remove((partPath + ".ranges").c_str());
+        progress(size, size);
+        return true;
+    }
+
+    int fd = open(partPath.c_str(), O_WRONLY | O_CREAT | (resume ? 0 : O_TRUNC), 0666);
+    if (fd < 0) throw Error(std::string("The SD card could not be written (") + strerror(errno) + ").");
+    if (resume) lseek(fd, 0, SEEK_END);
+
+    WindowDownload wd;
+    wd.url = url;
+    wd.baseOffset = resume;
+    wd.total = size;
+    wd.numChunks = (size - resume + WINDOW_CHUNK - 1) / WINDOW_CHUNK;
+    wd.headers = &headers;
+    wd.progress = &progress;
+    wd.proceed = &proceed;
+    wd.received = resume;
+
+    const int nWorkers = (int) std::min<uint64_t>(std::max(1, connections), wd.numChunks);
+    progress(wd.received, wd.total);
+
+    std::vector<std::thread> pool;
+    for (int i = 0; i < nWorkers; i++) pool.emplace_back(runWindowWorker, &wd);
+
+    while (wd.nextWrite < wd.numChunks) {
+        std::vector<char> chunk;
+        {
+            std::unique_lock guard(wd.lock);
+            while (!(wd.stop || !proceed() || wd.ready.count(wd.nextWrite) > 0)) {
+                wd.cv.wait_for(guard, std::chrono::milliseconds(150));
+            }
+            if (wd.stop || !proceed()) break;
+            auto it = wd.ready.find(wd.nextWrite);
+            chunk = std::move(it->second);
+            wd.ready.erase(it);
+            wd.nextWrite++;
+            wd.cv.notify_all(); // free a window slot immediately for waiting workers
+        }
+        size_t at = 0;
+        while (at < chunk.size()) {
+            const size_t step = std::min<size_t>(CHUNK, chunk.size() - at);
+            ssize_t w = ::write(fd, chunk.data() + at, step);
+            if (w <= 0) {
+                const int err = errno;
+                std::lock_guard guard(wd.lock);
+                if (!wd.error)
+                    wd.error = std::make_exception_ptr(
+                        Error(std::string("The SD card is full or cannot be written (") + strerror(err) + ")."));
+                wd.stop = true;
+                wd.cv.notify_all();
+                break;
+            }
+            at += (size_t) w;
+        }
+    }
+
+    {
+        std::lock_guard guard(wd.lock);
+        wd.stop = true;
+        wd.cv.notify_all();
+    }
+    for (auto &t : pool) t.join();
+    close(fd);
+
+    if (wd.rangeIgnored) {
+        remove(partPath.c_str());
+        return false;
+    }
+    if (wd.authNeeded) throw net::AuthError("This game needs you to sign in to Archive.org. Add your account in Settings.");
+    if (!proceed()) throw Stopped{};
+    if (wd.error) std::rethrow_exception(wd.error);
+    if (wd.nextWrite < wd.numChunks) throw Error("The download stopped early. Try again to continue it.");
+    remove((partPath + ".ranges").c_str());
+    progress(size, size);
+    return true;
+}
+#endif
 
 } // namespace
 
@@ -503,12 +749,11 @@ void download(const std::string &url, const std::string &destPath, uint64_t size
     const std::string partPath = destPath + ".part";
     bool done = false;
 #ifndef __WIIU__
-    // On the Wii U, FAT32/FSA refuses seeks past EOF, so parallel preallocation and out-of-order writes fail.
     if (size >= PARALLEL_MIN_SIZE && connections > 1)
         done = downloadParallel(url, partPath, size, connections, headers, progress, proceed);
 #else
-    (void) connections;
-    (void) PARALLEL_MIN_SIZE;
+    if (size >= PARALLEL_MIN_SIZE && connections > 1)
+        done = downloadParallelSequential(url, partPath, size, connections, headers, progress, proceed);
 #endif
     if (!done) downloadSingle(url, partPath, size, headers, progress, proceed);
     if (rename(partPath.c_str(), destPath.c_str()) != 0) {
