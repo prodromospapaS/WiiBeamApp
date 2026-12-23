@@ -48,3 +48,9 @@ private:
 
 Sha1 sha1(const void *data, size_t size);
 Sha256 sha256(const void *data, size_t size);
+
+// Regenerates a Wii U title's decrypted title key from its Title ID alone, the way NUSspli and WiiUDownloader do,
+// so a title with no public ticket on NUS can be downloaded without the user supplying a key. `password` is the
+// per-title seed; the default "mypass" is the one almost every title uses. The result is the plain title key: a
+// ticket then encrypts it with the Wii U common key.
+Key wiiuTitleKey(uint64_t titleId, const char *password = "mypass");

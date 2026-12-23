@@ -1,0 +1,32 @@
+# WiiBeam Wii U catalog (browse list shown on the Wii U tab).
+#
+# Format: TITLEID|TITLEKEY|Name|Region|Genre|ArtID|Description   (only TITLEID is required)
+#   TITLEID  16 hex chars, the title's NUS id, e.g. 0005000010101D00
+#   TITLEKEY leave blank here. A title key is personal to a copy you own; WiiBeam asks for it at
+#            download time only when Nintendo hosts no public ticket, and saves it to wiibeam/nus.txt.
+#   Name     shown in the grid
+#   Region   USA / EUR / JPN (used by the region filter)
+#   Genre    free text (used by the genre filter)
+#   ArtID    GameTDB 6-char code for box art, e.g. AMKE01 (see https://www.gametdb.com)
+#   Description shown on the game page
+#
+# This file ships inside the app. To add your own titles without touching the app, create
+# wiibeam/catalog.txt on the SD card in the same format; its entries are merged in, and anything in
+# wiibeam/nus.txt (your own titles and saved keys) is merged on top.
+#
+# Only TITLEID lets WiiBeam fetch a title from Nintendo. The lines below carry verified GameTDB art
+# codes and names; fill in each 16-hex TITLEID (and uncomment) to add it to the catalog.
+
+0005000010101D00||Mario Kart 8|USA|Racing|AMKE01|Nintendo's kart racer. Downloads from Nintendo's CDN; needs the key of a copy you own.
+
+# <TITLEID>||New Super Mario Bros. U|USA|Platformer|ARPE01|
+# <TITLEID>||Super Mario 3D World|USA|Platformer|ARDE01|
+# <TITLEID>||Super Smash Bros. for Wii U|USA|Fighting|AXFE01|
+# <TITLEID>||Splatoon|USA|Shooter|AGME01|
+# <TITLEID>||The Legend of Zelda: Breath of the Wild|USA|Adventure|ALZE01|
+# <TITLEID>||The Legend of Zelda: The Wind Waker HD|USA|Adventure|BCZE01|
+# <TITLEID>||Pikmin 3|USA|Strategy|AC3E01|
+# <TITLEID>||Donkey Kong Country: Tropical Freeze|USA|Platformer|ARKE01|
+# <TITLEID>||Captain Toad: Treasure Tracker|USA|Puzzle|AKBE01|
+# <TITLEID>||Super Mario Maker|USA|Creative|AMAE01|
+# <TITLEID>||Yoshi's Woolly World|USA|Platformer|AYCE01|

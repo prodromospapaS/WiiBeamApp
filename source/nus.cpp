@@ -326,11 +326,13 @@ void fetchTitle(const Entry &entry, const std::string &outputFolder, const Key &
     saveFile(outputFolder + "/title.tmd", tmd);
 
     // Fetch cetk if hosted, otherwise generate a ticket from the user's supplied title key.
+    // No public ticket on NUS: use the user's own title key if they gave one, otherwise regenerate it from the
+    // Title ID the way NUSspli does, so the title still downloads without a key.
     std::string tik = net::fetch(baseUrl + "cetk", proceed);
     if (tik.size() < 0x350) {
-        if (entry.titleKey.size() != 32)
-            throw Error("No public ticket on NUS for this title. Add its 32-character title key in the Wii U tab.");
-        tik = makeTicket(parseIdHex(entry.titleId), parseKeyHex(entry.titleKey), wiiuCommon);
+        const uint64_t id = parseIdHex(entry.titleId);
+        const Key key = entry.titleKey.size() == 32 ? parseKeyHex(entry.titleKey) : wiiuTitleKey(id);
+        tik = makeTicket(id, key, wiiuCommon);
     }
     saveFile(outputFolder + "/title.tik", tik);
     saveFile(outputFolder + "/title.cert", certificates());
@@ -382,9 +384,9 @@ void fetchBase(const Entry &entry, const std::string &baseFolder, const Key &wii
 
     std::string tik = net::fetch(baseUrl + "cetk", proceed);
     if (tik.size() < 0x350) {
-        if (entry.titleKey.size() != 32)
-            throw Error("No public ticket on NUS for this base title. Add its 32-character title key in the Wii U tab.");
-        tik = makeTicket(parseIdHex(entry.titleId), parseKeyHex(entry.titleKey), wiiuCommon);
+        const uint64_t id = parseIdHex(entry.titleId);
+        const Key key = entry.titleKey.size() == 32 ? parseKeyHex(entry.titleKey) : wiiuTitleKey(id);
+        tik = makeTicket(id, key, wiiuCommon);
     }
     const Key titleKey = decryptTitleKey(tik, parseIdHex(entry.titleId), wiiuCommon);
 

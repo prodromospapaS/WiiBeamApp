@@ -1,4 +1,7 @@
 #include "crypto.h"
+#include <mbedtls/md.h>
+#include <mbedtls/md5.h>
+#include <mbedtls/pkcs5.h>
 #include <mbedtls/sha1.h>
 #include <mbedtls/sha256.h>
 #include <mbedtls/version.h>
@@ -137,5 +140,37 @@ Sha256 sha256(const void *data, size_t size) {
 #else
     mbedtls_sha256(static_cast<const uint8_t *>(data), size, out.data(), 0);
 #endif
+    return out;
+}
+
+Key wiiuTitleKey(uint64_t titleId, const char *password) {
+    // The scheme (from NUSspli): a salt is the MD5 of a fixed secret followed by the low 7 bytes of the Title ID;
+    // the plain title key is that password stretched over the salt with PBKDF2-HMAC-SHA1 (20 rounds, 16 bytes).
+    static const uint8_t secret[10] = {0xfd, 0x04, 0x01, 0x05, 0x06, 0x0b, 0x11, 0x1c, 0x2d, 0x49};
+    uint8_t tid[8];
+    put64(tid, titleId); // big-endian, so tid[1..7] are the Title ID's low 7 bytes
+    uint8_t buf[17];
+    memcpy(buf, secret, sizeof secret);
+    memcpy(buf + 10, tid + 1, 7);
+    uint8_t salt[16];
+#if MBEDTLS_VERSION_MAJOR < 3
+    mbedtls_md5_ret(buf, sizeof buf, salt);
+#else
+    mbedtls_md5(buf, sizeof buf, salt);
+#endif
+
+    Key out{};
+    const auto *pw = reinterpret_cast<const unsigned char *>(password);
+#if MBEDTLS_VERSION_MAJOR < 3
+    mbedtls_md_context_t ctx;
+    mbedtls_md_init(&ctx);
+    mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), 1);
+    const int rc = mbedtls_pkcs5_pbkdf2_hmac(&ctx, pw, strlen(password), salt, sizeof salt, 20, 16, out.data());
+    mbedtls_md_free(&ctx);
+#else
+    const int rc = mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA1, pw, strlen(password), salt, sizeof salt, 20, 16,
+                                                 out.data());
+#endif
+    if (rc != 0) out.fill(0);
     return out;
 }

@@ -30,7 +30,9 @@ const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FO
 const std::string COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
 const std::string CATALOG_CACHE = HOME + "/archive_catalog.txt";
-const std::string NUS_LIST = HOME + "/nus.txt";
+const std::string NUS_LIST = HOME + "/nus.txt";          // the user's own Wii U titles (and title keys)
+const std::string NUS_CATALOG = HOME + "/catalog.txt";   // an optional larger browse catalog the user drops in
+const std::string NUS_BUNDLED = "/vol/content/wiiu-catalog.txt"; // the catalog shipped inside the app
 
 std::string baseFolder, baseName;
 bool shutdownWhenDone = false;
@@ -678,7 +680,50 @@ void downloadAndInstall(const archive::Disc &d, const std::string &mode) {
              id);
 }
 
-void downloadAndInstallWiiU(const nus::Entry &entry) {
+// Merges the browse catalog (the one shipped in the app and an optional larger wiibeam/catalog.txt the user adds)
+// with the user's own wiibeam/nus.txt, deduped by Title ID. The catalog carries names/regions/art but no keys; the
+// user's list supplies keys for titles they own and overrides the display fields. nus.txt stays the writable store.
+std::vector<nus::Entry> loadWiiUCatalog() {
+    std::vector<nus::Entry> out;
+    std::map<std::string, size_t> byId;
+    auto merge = [&](std::vector<nus::Entry> src, bool overlay) {
+        for (auto &e : src) {
+            auto it = byId.find(e.titleId);
+            if (it == byId.end()) {
+                byId[e.titleId] = out.size();
+                out.push_back(std::move(e));
+            } else if (overlay) {
+                nus::Entry &d = out[it->second];
+                if (!e.titleKey.empty()) d.titleKey = e.titleKey;
+                if (!e.name.empty() && e.name != e.titleId) d.name = e.name;
+                if (!e.region.empty()) d.region = e.region;
+                if (!e.genre.empty()) d.genre = e.genre;
+                if (!e.art.empty()) d.art = e.art;
+                if (!e.desc.empty()) d.desc = e.desc;
+            }
+        }
+    };
+    merge(nus::loadList(NUS_BUNDLED), false);
+    merge(nus::loadList(NUS_CATALOG), false);
+    merge(nus::loadList(NUS_LIST), true);
+    return out;
+}
+
+// Remembers a title key the user entered for a title they own, so a later install skips the prompt.
+void saveWiiUKey(const nus::Entry &entry) {
+    auto list = nus::loadList(NUS_LIST);
+    bool found = false;
+    for (auto &x : list)
+        if (x.titleId == entry.titleId) {
+            x = entry;
+            found = true;
+            break;
+        }
+    if (!found) list.push_back(entry);
+    nus::saveList(NUS_LIST, list);
+}
+
+void downloadAndInstallWiiU(nus::Entry entry) {
     if (!canInstall()) return;
     bool usb = false;
     if (!chooseTarget(entry.name, usb)) return;
@@ -730,14 +775,15 @@ void downloadAndInstallWiiU(const nus::Entry &entry) {
 
 ui::Result showWiiU() {
     ui::LibraryState &wiiuState = wiiuLibrary;
-    auto entries = nus::loadList(NUS_LIST);
+    auto entries = loadWiiUCatalog();
     while (ui::running()) {
         if (entries.empty()) {
             const ui::Result r = ui::list(
                 "",
                 {{"Add Wii U title", "Enter a 16-char Title ID and optional Title Key."}},
                 0, ui::WiiUTab,
-                "No Wii U titles in wiibeam/nus.txt yet.\nFormat: TITLEID|TITLEKEY|Name|Region|Genre|ArtID|Description");
+                "The Wii U catalog is empty.\nAdd a title here, or drop a catalog.txt in wiibeam/\n"
+                "Format: TITLEID|TITLEKEY|Name|Region|Genre|ArtID|Description");
             if (r.tab != ui::NoTab) return r;
             if (r.index < 0) return r;
             if (r.index == 0) {
@@ -767,8 +813,8 @@ ui::Result showWiiU() {
                              true);
                 for (char &c : art)
                     if (c >= 'a' && c <= 'z') c -= 32;
-                entries.push_back({tid, key, name, "", "", art, ""});
-                nus::saveList(NUS_LIST, entries);
+                saveWiiUKey({tid, key, name, "", "", art, ""});
+                entries = loadWiiUCatalog();
             }
             continue;
         }
@@ -788,9 +834,10 @@ ui::Result showWiiU() {
         while (ui::running()) {
             ui::Game g{selected.titleId, selected.titleId, selected.name, selected.genre, "NUS", 0, selected.region};
             if (!selected.art.empty()) g.cover = "wiiu-" + selected.art;
-            const std::string detail = !selected.desc.empty()  ? selected.desc
-                                       : selected.titleKey.empty() ? "Downloads directly from Nintendo's CDN (public ticket)."
-                                                                   : "Downloads directly from Nintendo's CDN using your saved title key.";
+            const std::string detail = !selected.desc.empty() ? selected.desc
+                                       : selected.titleKey.empty()
+                                           ? "Downloads directly from Nintendo's CDN. No title key needed."
+                                           : "Downloads directly from Nintendo's CDN using your saved title key.";
             const ui::GamePageResult gp = ui::gamePage(g, {}, 0, wiiuState.favorites.count(selected.titleId),
                                                        wiiuState.installed.count(selected.titleId), sdFreeNow, "", detail,
                                                        true, "");

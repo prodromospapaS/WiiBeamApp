@@ -13,7 +13,13 @@ LIBS     := $(ROOTS:%=-L%/lib) -lmocha -lSDL2_ttf -lharfbuzz -lfreetype -lbz2 -l
 
 .DEFAULT_GOAL := $(BUILD)/$(TARGET).wuhb
 
-$(BUILD)/$(TARGET).wuhb: $(BUILD)/$(TARGET).rpx $(wildcard content/*) $(wildcard meta/*)
+# Refresh the Wii U browse catalog from napi.v10lator.de before packaging. Never fails the build: no network
+# or an unexpected feed just keeps the committed content/wiiu-catalog.txt as an offline fallback.
+.PHONY: titles
+titles:
+	@python3 tools/build-titles.py || true
+
+$(BUILD)/$(TARGET).wuhb: $(BUILD)/$(TARGET).rpx $(wildcard content/*) $(wildcard meta/*) | titles
 	wuhbtool $< $@ --content=content --name="WiiBeam" --short-name="WiiBeam" --author="WiiBeam" \
 	  --icon=meta/icon.png --tv-image=meta/tv.png --drc-image=meta/drc.png
 
