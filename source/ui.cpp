@@ -297,7 +297,7 @@ void drawCover(const std::string &id, const std::string &title, SDL_Rect r, int 
     if (clipped) SDL_IntersectRect(&clip, &before, &clip);
     if (clip.w > 0 && clip.h > 0) {
         SDL_RenderSetClipRect(renderer, &clip);
-        text(title, r.x + 14, r.y + 16, size, TEXT, Left, r.w - 28, true);
+        text(title, r.x + r.w / 2, r.y + r.h / 2 - 28, size, TEXT, Center, r.w - 28, true);
         SDL_RenderSetClipRect(renderer, clipped ? &before : nullptr);
     }
 }

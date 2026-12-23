@@ -465,6 +465,11 @@ std::vector<RawEntry> fetchItem(const std::string &item, const std::function<boo
 }
 } // namespace
 
+std::string coverIdFor(const std::string &name, const std::string &region) {
+    initData();
+    return resolveId(name, region);
+}
+
 void Catalog::load(bool hideNonRetail, const std::function<bool()> &proceed, bool forceRefresh) {
     initData();
     std::vector<RawEntry> entries;

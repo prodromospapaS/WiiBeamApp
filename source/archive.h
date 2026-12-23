@@ -55,6 +55,10 @@ private:
     void build(const std::vector<Disc> &all);
 };
 
+// The GameTDB cover id (6 chars) for a title name, or "" if unknown. Loads the bundled Wii title list on first use;
+// `region` (e.g. "USA"/"EUR"/"JPN") biases which regional id is returned. Used to show art for installed Wii titles.
+std::string coverIdFor(const std::string &name, const std::string &region = "");
+
 // Extra request headers that carry the saved sign-in, or none.
 std::vector<std::string> authHeaders(const Account &a);
 

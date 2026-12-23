@@ -887,59 +887,117 @@ ui::Result showWiiU() {
     return {};
 }
 
+// On the installed tab, updates and DLC are folded under the base game they belong to (they share the low 32 bits of
+// the Title ID). Each base game shows as one tile, with its add-ons listed on its page.
+struct InstalledGroup {
+    console::Title base;
+    std::vector<console::Title> addOns; // updates and DLC for this game
+};
+
+static bool isWiiTitle(const console::Title &t) { return t.kind == "Wii VC" || t.kind == "Wii Inject"; }
+static bool isAddOn(const console::Title &t) { return t.kind == "Update" || t.kind == "DLC"; }
+
+static std::vector<InstalledGroup> groupInstalled(const std::vector<console::Title> &titles) {
+    std::vector<InstalledGroup> groups;
+    std::map<uint32_t, int> baseByLow;
+    for (const auto &t : titles)
+        if (!isAddOn(t)) {
+            baseByLow[(uint32_t) t.titleId] = (int) groups.size();
+            groups.push_back({t, {}});
+        }
+    for (const auto &t : titles)
+        if (isAddOn(t)) {
+            auto it = baseByLow.find((uint32_t) t.titleId);
+            if (it != baseByLow.end()) groups[it->second].addOns.push_back(t);
+            else groups.push_back({t, {}}); // an add-on whose base game is not installed: show it on its own
+        }
+    return groups;
+}
+
 ui::Result showInstalled() {
-    std::vector<console::Title> titles;
+    static ui::LibraryState installedState;
+    std::vector<InstalledGroup> groups;
     auto load = [&] {
-        titles.clear();
+        std::vector<console::Title> titles;
         attempt("Installed", [&] { ui::work("Installed", [&] { titles = console::installedTitles(); }, ""); });
+        groups = groupInstalled(titles);
     };
     load();
-    int at = 0;
+
+    // Title ID -> GameTDB art code, so installed Wii U games show their box art like the browse tab does.
+    std::map<std::string, std::string> artById;
+    for (const auto &e : loadWiiUCatalog())
+        if (!e.art.empty()) artById[e.titleId] = e.art;
+    auto coverFor = [&](const console::Title &t) -> std::string {
+        if (isWiiTitle(t)) {
+            std::string id = archive::coverIdFor(t.name);
+            return id.empty() ? "" : id;
+        }
+        char tid[20];
+        snprintf(tid, sizeof tid, "%016llX", (unsigned long long) t.titleId);
+        auto it = artById.find(tid);
+        return it != artById.end() ? "wiiu-" + it->second : "";
+    };
+
     while (ui::running()) {
-        std::vector<ui::Choice> rows;
-        for (const auto &t : titles) {
+        std::vector<ui::Game> games;
+        for (const auto &g : groups) {
+            ui::Game game;
             char tid[20];
-            snprintf(tid, sizeof tid, "%016llX", (unsigned long long) t.titleId);
-            const std::string detail = t.kind + " · " + (t.device == "USB" ? "USB" : "NAND") + " · " + tid;
-            rows.push_back({t.name, detail, -1, t.injected ? ui::Choice::Bad : ui::Choice::Normal});
+            snprintf(tid, sizeof tid, "%016llX", (unsigned long long) g.base.titleId);
+            game.key = tid;
+            game.title = g.base.name;
+            game.genre = isWiiTitle(g.base) ? "Wii" : "Wii U"; // the Filter menu groups the list by console
+            game.cover = coverFor(g.base);
+            games.push_back(game);
         }
-        const ui::Result r =
-            ui::list("", rows, at, ui::InstalledTab, "No Wii or Wii U games found.\nPress Y to refresh.");
+        const ui::Result r = ui::library(games, installedState, ui::InstalledTab, "No Wii or Wii U games found.");
         if (r.tab != ui::NoTab) return r;
-        if (r.refresh) {
-            at = r.focus;
-            load();
-            continue;
-        }
-        if (r.index < 0) return r;
-        at = r.focus;
-        const console::Title chosen = titles[r.index];
-        const bool canBase = chosen.kind == "Wii VC" || chosen.kind == "Wii Inject";
+        if (r.index < 0 || (size_t) r.index >= groups.size()) return r;
+
+        const InstalledGroup grp = groups[r.index];
+        const console::Title chosen = grp.base;
+        const bool canBase = isWiiTitle(chosen);
+        const int baseActions = canBase ? 2 : 1;
+        auto deviceWord = [](const console::Title &t) { return t.device == "USB" ? "USB storage" : "console memory"; };
+
+        std::string subtitle = chosen.kind;
+        for (const auto &a : grp.addOns) subtitle += " · " + a.kind;
         std::vector<ui::Choice> actions;
-        actions.push_back({"Delete from console", "Permanently removes this title from " + chosen.device + ".", -1,
-                           ui::Choice::Bad});
-        if (canBase) actions.push_back({"Use as base title", chosen.injected ? "Injected (not recommended)." : "Official Wii VC base."});
-        const int pick = ui::list(chosen.name, actions).index;
-        if (pick == 0) {
-            if (ui::confirm("Delete " + chosen.name + "?",
-                            "This permanently uninstalls \"" + chosen.name + "\" (" + chosen.kind + ") from " +
-                                (chosen.device == "USB" ? "USB storage" : "console memory") +
-                                ". This cannot be undone.",
-                            "Delete")) {
-                if (attempt("Delete", [&] {
-                        ui::work("Deleting", [&] {
-                            ui::report(chosen.name + "\nUninstalling...", 0, 0);
-                            console::uninstallTitle(chosen);
-                        }, "");
-                    })) {
-                    if (baseFolder == chosen.folder) baseFolder.clear(), baseName.clear(), trySaveSettings();
-                    ui::message("Deleted", chosen.name + " was removed.");
-                    load();
-                }
+        actions.push_back({"Delete game", "Permanently removes this title from " + chosen.device + ".", -1, ui::Choice::Bad});
+        if (canBase)
+            actions.push_back({"Use as base title", chosen.injected ? "Injected (not recommended)." : "Official Wii VC base."});
+        for (const auto &a : grp.addOns)
+            actions.push_back({"Delete " + a.kind, "Removes just this " + a.kind + ".", -1, ui::Choice::Bad});
+
+        const int pick = ui::list(chosen.name + "  —  " + subtitle, actions).index;
+        if (pick < 0) continue;
+
+        auto removeTitle = [&](const console::Title &t) {
+            if (!ui::confirm("Delete " + t.name + "?",
+                             "This permanently uninstalls \"" + t.name + "\" (" + t.kind + ") from " + deviceWord(t) +
+                                 ". This cannot be undone.",
+                             "Delete"))
+                return;
+            if (attempt("Delete", [&] {
+                    ui::work("Deleting", [&] {
+                        ui::report(t.name + "\nUninstalling...", 0, 0);
+                        console::uninstallTitle(t);
+                    }, "");
+                })) {
+                if (baseFolder == t.folder) baseFolder.clear(), baseName.clear(), trySaveSettings();
+                ui::message("Deleted", t.name + " was removed.");
+                load();
             }
-        } else if (pick == 1 && canBase) {
+        };
+
+        if (pick == 0) {
+            removeTitle(chosen);
+        } else if (canBase && pick == 1) {
             setBase(chosen);
             ui::message("Base title", chosen.name + " is now selected as the base title.");
+        } else if (pick >= baseActions && pick - baseActions < (int) grp.addOns.size()) {
+            removeTitle(grp.addOns[pick - baseActions]);
         }
     }
     return {};
