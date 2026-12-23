@@ -19,7 +19,7 @@ LIBS     := $(ROOTS:%=-L%/lib) -lmocha -lSDL2_ttf -lharfbuzz -lfreetype -lbz2 -l
 titles:
 	@python3 tools/build-titles.py || true
 
-$(BUILD)/$(TARGET).wuhb: $(BUILD)/$(TARGET).rpx $(wildcard content/*) $(wildcard meta/*) | titles
+$(BUILD)/$(TARGET).wuhb: $(BUILD)/$(TARGET).rpx $(wildcard content/*) $(wildcard meta/*) titles
 	wuhbtool $< $@ --content=content --name="WiiBeam" --short-name="WiiBeam" --author="WiiBeam" \
 	  --icon=meta/icon.png --tv-image=meta/tv.png --drc-image=meta/drc.png
 
