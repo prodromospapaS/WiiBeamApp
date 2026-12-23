@@ -24,7 +24,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.6.5";
+const std::string APP_VERSION = "0.6.6";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
 const std::string COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
@@ -48,10 +48,18 @@ std::string sizeText(uint64_t n) {
     return s;
 }
 
+std::string speedText(uint64_t bytesPerSec) {
+    char s[32];
+    if (bytesPerSec >= 1000000000) snprintf(s, sizeof s, "%.2f GB/s", bytesPerSec / 1e9);
+    else if (bytesPerSec >= 1000000) snprintf(s, sizeof s, "%.2f MB/s", bytesPerSec / 1e6);
+    else snprintf(s, sizeof s, "%.0f KB/s", bytesPerSec / 1e3);
+    return s;
+}
+
 std::string timeText(uint64_t seconds) {
-    if (seconds >= 3600) return std::to_string(seconds / 3600) + "h " + std::to_string(seconds % 3600 / 60) + "m left";
-    if (seconds >= 60) return std::to_string(seconds / 60) + "m " + std::to_string(seconds % 60) + "s left";
-    return std::to_string(seconds) + "s left";
+    if (seconds >= 3600) return std::to_string(seconds / 3600) + "h " + std::to_string(seconds % 3600 / 60) + "m";
+    if (seconds >= 60) return std::to_string(seconds / 60) + "m " + std::to_string(seconds % 60) + "s";
+    return std::to_string(seconds) + "s";
 }
 
 std::string readText(const std::string &path) {
@@ -333,7 +341,7 @@ struct HomeBlock {
 void installPackage(const Package &p, bool usb) {
     HomeBlock home;
     ui::work("Installing", [&] {
-        ui::report(p.name, 0, 0, 2);
+        ui::reportProgress({p.name, "Installing to the console", "", "—", "—"}, 0, 0, 3);
         console::install(PACKAGES + "/" + p.id, usb, p.name);
         removePackage(p.id);
     }, "", p.id);
@@ -365,7 +373,7 @@ void finished(const std::string &text, const std::string &coverId) {
 void convertAndInstall(const ui::Game &game, const std::string &mode, bool usb) {
     artwork::Pictures pictures;
     ui::work("Preparing", [&] {
-        ui::report(game.title + "\nGetting the artwork", 0, 0, 0);
+        ui::reportProgress({game.title, "Getting artwork", "Cover & banner", "—", "—"}, 0, 0, 1);
         try {
             pictures = artwork::fetch(game.id, [] { return !ui::cancelled(); });
             if (pictures.icon.empty() || pictures.tv.empty()) pictures.cover = cachedCover(game.id);
@@ -404,9 +412,9 @@ void convertAndInstall(const ui::Game &game, const std::string &mode, bool usb) 
             since = now;
             before = done;
         }
-        std::string text = game.title + "\n" + sizeText(done) + " of " + sizeText(total);
-        if (speed) text += "  (" + sizeText(speed) + "/s · " + timeText((total - done) / speed) + ")";
-        ui::report(text, done, total, 1);
+        ui::reportProgress({game.title, "Converting the disc", sizeText(done) + " / " + sizeText(total),
+                            speed ? speedText(speed) : "—", speed ? timeText((total - done) / speed) : "Measuring..."},
+                           done, total, 2);
         return !ui::cancelled();
     };
     mkdir((SD + PACKAGES).c_str(), 0777);
@@ -414,7 +422,7 @@ void convertAndInstall(const ui::Game &game, const std::string &mode, bool usb) 
     if (mkdir(c.output.c_str(), 0777) != 0) throw Error("The SD card is full or cannot be written.");
     try {
         ui::work("Converting", [&] {
-            ui::report(game.title + "\nReading the disc", 0, 0, 1);
+            ui::reportProgress({game.title, "Reading the disc", "Starting...", "—", "Measuring..."}, 0, 0, 2);
             convert(c);
         }, "Stop", game.id);
         if (!writeText(packageNote(game.id), game.title + "\n" + std::to_string(size) + "\n"))
@@ -504,13 +512,31 @@ void downloadAndInstall(const archive::Disc &d, const std::string &mode) {
         if (image.empty()) {
             try {
                 ui::work("Downloading", [&] {
-                    image = archive::fetchGame(d, account, DOWNLOADS,
-                                               [&](const std::string &label, uint64_t done, uint64_t total) {
-                                                   std::string text = d.cleanTitle + "\n" + label;
-                                                   if (total) text += "  (" + sizeText(done) + " of " + sizeText(total) + ")";
-                                                   ui::report(text, done, total, -1);
-                                               },
-                                               [] { return !ui::cancelled(); });
+                    std::string lastLabel;
+                    Uint64 since = 0;
+                    uint64_t before = 0, speed = 0;
+                    image = archive::fetchGame(
+                        d, account, DOWNLOADS,
+                        [&](const std::string &label, uint64_t done, uint64_t total) {
+                            const Uint64 now = SDL_GetTicks64();
+                            if (label != lastLabel) {
+                                lastLabel = label;
+                                since = now;
+                                before = done;
+                                speed = 0;
+                            } else if (now - since >= 1500 && done >= before) {
+                                const uint64_t latest = (done - before) * 1000 / (now - since);
+                                speed = speed ? (speed * 2 + latest) / 3 : latest;
+                                since = now;
+                                before = done;
+                            }
+                            const std::string amount = total ? sizeText(done) + " / " + sizeText(total) : sizeText(done);
+                            const std::string eta =
+                                (speed && total > done) ? timeText((total - done) / speed) : "Measuring...";
+                            ui::reportProgress({d.cleanTitle, label, amount, speed ? speedText(speed) : "—", eta}, done,
+                                               total, 0);
+                        },
+                        [] { return !ui::cancelled(); });
                 }, "Stop", d.gameId);
             } catch (...) {
                 if (!keepDownloads) archive::removePartialDownload(d, DOWNLOADS); // kept, it resumes next time

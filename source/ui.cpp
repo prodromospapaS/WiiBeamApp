@@ -562,6 +562,7 @@ std::vector<std::string> split(const std::string &s) {
 struct {
     SDL_mutex *lock;
     std::string text;
+    ui::ProgressDetails details;
     uint64_t done = 0, total = 0;
     int step = -1;
     std::atomic<bool> cancel{false}, finished{false};
@@ -1168,9 +1169,9 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
 }
 
 void drawStepBar(int cx, int y, int width, int activeStep) {
-    static const char *STEPS[] = {"Prepare", "Convert", "Install"};
-    constexpr int N = 3;
-    int span = width - 100;
+    static const char *STEPS[] = {"Download", "Prepare", "Convert", "Install"};
+    constexpr int N = 4;
+    int span = width - 108;
     int startX = cx - span / 2;
     int stepW = span / (N - 1);
     for (int i = 0; i < N - 1; i++) {
@@ -1182,7 +1183,7 @@ void drawStepBar(int cx, int y, int width, int activeStep) {
         if (i < activeStep) {
             fill({dx - 8, y - 8, 16, 16}, GOOD, 8);
         } else if (i == activeStep) {
-            fill({dx - 13, y - 13, 26, 26}, {ACCENT.r, ACCENT.g, ACCENT.b, 80}, 13);
+            fill({dx - 16, y - 16, 32, 32}, {ACCENT.r, ACCENT.g, ACCENT.b, 70}, 16);
             fill({dx - 8, y - 8, 16, 16}, ACCENT, 8);
         } else {
             fill({dx - 7, y - 7, 14, 14}, TRACK, 7);
@@ -1192,12 +1193,29 @@ void drawStepBar(int cx, int y, int width, int activeStep) {
     }
 }
 
+void drawStatTile(SDL_Rect r, const char *label, const std::string &value, SDL_Color valueColor) {
+    fill(r, RAISED, 14);
+    const int cx = r.x + r.w / 2;
+    middle(label, cx, r.y + 30, SMALL, DIM, Center, r.w - 20);
+    middle(value.empty() ? "—" : value, cx, r.y + 72, NORMAL, valueColor, Center, r.w - 20);
+}
+
 void report(const std::string &text, uint64_t done, uint64_t total, int step) {
     SDL_LockMutex(job.lock);
     job.text = text;
     job.done = done;
     job.total = total;
-    job.step = step;
+    if (step >= 0) job.step = step;
+    SDL_UnlockMutex(job.lock);
+}
+
+void reportProgress(const ProgressDetails &details, uint64_t done, uint64_t total, int step) {
+    SDL_LockMutex(job.lock);
+    job.details = details;
+    job.text = details.stage;
+    job.done = done;
+    job.total = total;
+    if (step >= 0) job.step = step;
     SDL_UnlockMutex(job.lock);
 }
 
@@ -1221,7 +1239,13 @@ void work(const std::string &title, const std::function<void()> &action, const s
     job.finished = false;
     job.error = nullptr;
     job.action = &action;
-    report("", 0, 0, -1);
+    SDL_LockMutex(job.lock);
+    job.text.clear();
+    job.details = {};
+    job.done = 0;
+    job.total = 0;
+    job.step = -1;
+    SDL_UnlockMutex(job.lock);
     SDL_Thread *thread = SDL_CreateThreadWithStackSize(runJob, "work", 512 * 1024, nullptr);
     if (!thread) throw std::runtime_error("The console is out of memory.");
     const Uint32 began = SDL_GetTicks();
@@ -1248,38 +1272,71 @@ void work(const std::string &title, const std::function<void()> &action, const s
         }
         SDL_LockMutex(job.lock);
         std::string body = job.text;
+        ProgressDetails det = job.details;
         uint64_t done = job.done, total = job.total;
         int activeStep = job.step;
         SDL_UnlockMutex(job.lock);
         s.title(title);
         int x = W / 2, width = 900;
         if (!coverId.empty()) {
-            SDL_Rect cr{56, 136, 260, 364};
+            SDL_Rect cr{56, 134, 260, 364};
             fill(grow(cr, 18), PANEL, 20);
             fill(grow(cr, 4), RAISED, 12);
             drawCover(coverId, "", cr);
-            SDL_Rect pCard{376, 118, 860, 446};
+            SDL_Rect pCard{366, 114, 862, 468};
             fill(pCard, PANEL, 20);
             x = pCard.x + pCard.w / 2;
             width = pCard.w - 84;
         }
-        static const char *STEP_NAMES[] = {"Step 1 of 3 · Getting ready", "Step 2 of 3 · Converting the disc",
-                                           "Step 3 of 3 · Installing to the console"};
-        int barY = activeStep >= 0 ? 334 : 292;
-        if (activeStep >= 0 && activeStep < 3) {
-            drawStepBar(x, 196, width, activeStep);
-            middle(STEP_NAMES[activeStep], x, 266, SMALL, ACCENT, Center, width);
-        }
-        if (total) {
-            uint64_t pctVal = std::min(done, total) * 100 / total;
-            bar({x - width / 2, barY, width, 18}, (double) done / (double) total);
-            middle(std::to_string(pctVal) + "%", x + width / 2, barY - 22, NORMAL, TEXT, Right);
+        static const char *STEP_NAMES[] = {"Step 1 of 4 · Downloading the game", "Step 2 of 4 · Getting artwork ready",
+                                           "Step 3 of 4 · Converting the disc", "Step 4 of 4 · Installing to the console"};
+        const bool rich = !det.heading.empty();
+        if (rich) {
+            middle(det.heading, x, 160, LARGE, TEXT, Center, width);
+            if (activeStep >= 0 && activeStep < 4) {
+                drawStepBar(x, 224, width, activeStep);
+                middle(STEP_NAMES[activeStep], x, 282, SMALL, ACCENT, Center, width);
+            }
+            const int barY = activeStep >= 0 ? 356 : 300;
+            const std::string stageLabel = det.stage.empty() ? title : det.stage;
+            middle(stageLabel, x - width / 2, barY - 22, NORMAL, TEXT, Left, width - 120);
+            if (total) {
+                const uint64_t pctVal = std::min(done, total) * 100 / total;
+                middle(std::to_string(pctVal) + "%", x + width / 2, barY - 24, LARGE, pctVal >= 100 ? GOOD : ACCENT, Right);
+                bar({x - width / 2, barY, width, 24}, (double) done / (double) total);
+            } else {
+                spinner(x, barY + 4);
+            }
+            const int gap = 16;
+            const int tileW = (width - gap * 2) / 3;
+            const int tileY = barY + 54;
+            const std::string progressVal = !det.amount.empty() ? det.amount
+                                            : total             ? sizeText(done) + " / " + sizeText(total)
+                                                                : "—";
+            const bool hasSpeed = !det.speed.empty() && det.speed != "—";
+            const bool hasEta = !det.eta.empty() && det.eta != "—" && det.eta != "Measuring...";
+            drawStatTile({x - width / 2, tileY, tileW, 106}, "PROGRESS", progressVal, TEXT);
+            drawStatTile({x - width / 2 + tileW + gap, tileY, tileW, 106}, "SPEED", det.speed.empty() ? "—" : det.speed,
+                         hasSpeed ? ACCENT : DIM);
+            drawStatTile({x - width / 2 + (tileW + gap) * 2, tileY, tileW, 106}, "TIME LEFT",
+                         det.eta.empty() ? "—" : det.eta, hasEta ? TEXT : DIM);
         } else {
-            spinner(x, barY - 12);
+            int barY = activeStep >= 0 ? 334 : 292;
+            if (activeStep >= 0 && activeStep < 4) {
+                drawStepBar(x, 196, width, activeStep);
+                middle(STEP_NAMES[activeStep], x, 266, SMALL, ACCENT, Center, width);
+            }
+            if (total) {
+                uint64_t pctVal = std::min(done, total) * 100 / total;
+                bar({x - width / 2, barY, width, 18}, (double) done / (double) total);
+                middle(std::to_string(pctVal) + "%", x + width / 2, barY - 22, NORMAL, TEXT, Right);
+            } else {
+                spinner(x, barY - 12);
+            }
+            TTF_SetFontWrappedAlign(fonts[NORMAL], TTF_WRAPPED_ALIGN_CENTER);
+            text(body.empty() ? "One moment..." : body, x, barY + 46, NORMAL, DIM, Center, width, true);
+            TTF_SetFontWrappedAlign(fonts[NORMAL], TTF_WRAPPED_ALIGN_LEFT);
         }
-        TTF_SetFontWrappedAlign(fonts[NORMAL], TTF_WRAPPED_ALIGN_CENTER);
-        text(body.empty() ? "One moment..." : body, x, barY + 46, NORMAL, DIM, Center, width, true);
-        TTF_SetFontWrappedAlign(fonts[NORMAL], TTF_WRAPPED_ALIGN_LEFT);
         if (job.cancel) {
             middle("One moment...", x, 590, NORMAL, TEXT, Center);
             s.hints({});

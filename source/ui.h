@@ -79,7 +79,15 @@ bool stopCovers(uint32_t limitMs = 1000); // false if a thread was left running
 // A progress screen appears if it takes more than a moment. An empty stopLabel means it cannot be stopped.
 void work(const std::string &title, const std::function<void()> &action, const std::string &stopLabel = "Stop",
           const std::string &coverId = "");
+struct ProgressDetails {
+    std::string heading; // game title shown at the top of the card
+    std::string stage;   // e.g. "Downloading", "Extracting", "Converting"
+    std::string amount;  // e.g. "1.2 GB / 3.6 GB"
+    std::string speed;   // e.g. "2.4 MB/s"
+    std::string eta;     // e.g. "16m 40s"
+};
 void report(const std::string &text, uint64_t done = 0, uint64_t total = 0, int step = -1); // called from inside work
+void reportProgress(const ProgressDetails &details, uint64_t done = 0, uint64_t total = 0, int step = -1);
 bool cancelled();                                                                          // called from inside work
 // Optional hook so the downloading window can toggle "Turn off when done" right in place.
 void setShutdownToggle(bool *flag, std::function<void()> onChange = nullptr);
