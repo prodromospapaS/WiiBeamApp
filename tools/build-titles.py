@@ -12,7 +12,10 @@
 
 import os
 import re
+import subprocess
 import sys
+import tempfile
+import time
 
 URL = "https://napi.v10lator.de/db?t=c"
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -21,21 +24,22 @@ OUT = os.path.join(HERE, "..", "content", "wiiu-catalog.txt")
 # Title ID high 32 bits that are browsable games: retail (00050000) and demos (00050002).
 GAME_HIGH = ("00050000", "00050002")
 
-# A TitleEntry in the fetched C is { "Name", 0x<TID>, <region>, <key> } (see NUSspli include/gtitles.h). We read
-# the name and Title ID, and the region token when present; the key field is a password index we ignore.
-ENTRY = re.compile(r'\{\s*"((?:\\.|[^"\\])*)"\s*,\s*(0x[0-9A-Fa-f]{16})\s*(?:,\s*([A-Za-z0-9_]+))?')
+# The feed is C with designated initialisers, e.g.
+#   {.name="Mario Kart 8",.tid=0x50000010101D00,.region=2,.key=0}
+# (leading zeros of the Title ID are dropped; region is an MCPRegion bitmask). We read the name, Title ID and
+# region; the key field is a password index WiiBeam does not need (it regenerates the key from the Title ID).
+ENTRY = re.compile(r'\.name="((?:\\.|[^"\\])*)"\s*,\s*\.tid=(0x[0-9A-Fa-f]+)\s*,\s*\.region=(\d+)')
 
 
-def region_of(token):
-    if not token:
-        return ""
-    t = token.upper()
-    if "JAP" in t or "JPN" in t or t.endswith("_1") or t == "1":
-        return "JPN"
-    if "USA" in t or t == "2":
+def region_of(mask):
+    # MCPRegion bitmask: 1=Japan, 2=USA, 4=Europe. Pick one for the region filter, preferring USA, then Europe.
+    m = int(mask)
+    if m & 2:
         return "USA"
-    if "EUR" in t or t == "4":
+    if m & 4:
         return "EUR"
+    if m & 1:
+        return "JPN"
     return ""
 
 
@@ -48,11 +52,28 @@ def load():
     if src:
         with open(src, encoding="utf-8", errors="replace") as f:
             return f.read()
-    import ssl
-    import urllib.request
-    req = urllib.request.Request(URL, headers={"User-Agent": "WiiBeam build"})
-    with urllib.request.urlopen(req, timeout=60, context=ssl.create_default_context()) as r:
-        return r.read().decode("utf-8", "replace")
+    # napi.v10lator.de intermittently sends empty replies or broken HTTP/2, so force HTTP/1.1 and retry a few
+    # times, as NUSspli's and WiiUDownloader's own build scripts do.
+    tmp = tempfile.mkstemp(suffix=".c")[1]
+    try:
+        for attempt in range(1, 6):
+            try:
+                subprocess.run(
+                    ["curl", "-4", "--http1.1", "--compressed", "--retry", "3", "--retry-delay", "3",
+                     "--retry-all-errors", "--max-time", "60", "-fsS", "-A", "NUSspliBuilder/2.2", "-o", tmp, URL],
+                    check=True, capture_output=True)
+                with open(tmp, encoding="utf-8", errors="replace") as f:
+                    data = f.read()
+                if "titleEntry" in data and len(data) > 200000:
+                    return data
+            except Exception:  # noqa: BLE001 - retry on any curl failure
+                pass
+            if attempt < 5:
+                time.sleep(5)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    raise RuntimeError("napi.v10lator.de did not return a usable database after 5 attempts")
 
 
 def main():
