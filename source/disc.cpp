@@ -2,6 +2,7 @@
 #include "error.h"
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <fcntl.h>
 #include <strings.h>
 #include <sys/stat.h>
@@ -376,14 +377,35 @@ private:
 
 // -- Files ---------------------------------------------------------------------
 
-PartFile::PartFile(const std::string &path) {
+std::string discPartName(const std::string &path, int index) {
+    if (!index) return path;
     const std::string e = extension(path);
-    for (int i = 0; i < 10; i++) {
-        std::string name = path;
-        if (i) {
-            if (e != ".wbfs" && e != ".iso") break;
-            name = path.substr(0, path.size() - e.size()) + (e == ".iso" ? ".is" : ".wbf") + std::to_string(i);
-        }
+    if (e != ".wbfs" && e != ".iso") return "";
+    return path.substr(0, path.size() - e.size()) + (e == ".iso" ? ".is" : ".wbf") + std::to_string(index);
+}
+
+void removeDisc(const std::string &path) {
+    for (int i = 0; i < MAX_PARTS; i++) {
+        const std::string name = discPartName(path, i);
+        if (!name.empty()) remove(name.c_str());
+    }
+}
+
+uint64_t discSize(const std::string &path) {
+    uint64_t total = 0;
+    for (int i = 0; i < MAX_PARTS; i++) {
+        const std::string name = discPartName(path, i);
+        struct stat st {};
+        if (name.empty() || stat(name.c_str(), &st) != 0) break;
+        total += (uint64_t) st.st_size;
+    }
+    return total;
+}
+
+PartFile::PartFile(const std::string &path) {
+    for (int i = 0; i < MAX_PARTS; i++) {
+        const std::string name = discPartName(path, i);
+        if (name.empty()) break;
         const int fd = ::open(name.c_str(), O_RDONLY);
         if (fd < 0) {
             if (!i) throw Error("The disc dump could not be opened.");

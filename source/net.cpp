@@ -169,7 +169,7 @@ struct Download {
         if (lseek(fd, (off_t) offset, SEEK_SET) < 0) throw Error("The SD card could not be written.");
         for (size_t at = 0; at < n;) {
             ssize_t w = ::write(fd, data + at, n - at);
-            if (w <= 0) throw Error("The SD card is full or cannot be written. A single file over 4 GB needs an exFAT card.");
+            if (w <= 0) throw Error("The SD card is full or cannot be written.");
             at += (size_t) w;
         }
     }
@@ -406,7 +406,7 @@ bool downloadSingle(const std::string &url, const std::string &partPath, uint64_
     if (status == 401 || status == 403 || html)
         throw net::AuthError("This game needs you to sign in to Archive.org. Add your account in Settings.");
     if (!proceed()) throw Stopped{};
-    if (s.bad) throw Error("The SD card is full or cannot be written. A single file over 4 GB needs an exFAT card.");
+    if (s.bad) throw Error("The SD card is full or cannot be written.");
     if (e != CURLE_OK && e != CURLE_WRITE_ERROR) throw Error(std::string("The download failed: ") + curl_easy_strerror(e));
     if (status != 200 && status != 206) throw Error("The download failed (" + std::to_string(status) + ").");
     progress(s.done, size ? size : s.done);

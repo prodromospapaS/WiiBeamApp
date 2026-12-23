@@ -1,6 +1,7 @@
 #include "zip.h"
 #include "disc.h"
 #include "pool.h"
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -146,19 +147,39 @@ std::string extractDisc(const std::string &zipPath, const std::string &destStem,
         throw Error("The archive uses an unsupported compression method.");
     }
 
+    // Written in parts of PART_SIZE (name.iso, name.is1, ...), as a FAT32 card cannot hold a file over 4 GiB. Each
+    // part goes to a temporary name first; they only take their real names once the whole image is out.
     const std::string outPath = destStem + extensionOf(m.name);
-    const std::string partPath = outPath + ".part";
-    int out = open(partPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
-    if (out < 0) {
+    std::vector<std::string> temps;
+    int out = -1;
+    uint64_t inPart = 0;
+    auto nextPart = [&]() {
+        if (out >= 0) close(out);
+        out = -1;
+        const std::string name = discPartName(outPath, (int) temps.size());
+        if (name.empty())
+            throw Error("This disc image is over 4 GB and in a format that cannot be split, so a FAT32 SD card cannot hold it.");
+        if ((int) temps.size() >= MAX_PARTS) throw Error("The disc image is too large.");
+        temps.push_back(name + ".part");
+        out = open(temps.back().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (out < 0) throw Error("The disc image could not be written to the SD card.");
+        inPart = 0;
+    };
+    try {
+        nextPart();
+    } catch (...) {
         close(fd);
-        throw Error("The disc image could not be written to the SD card.");
+        throw;
     }
 
     auto writeOut = [&](const uint8_t *data, size_t n) {
         for (size_t a = 0; a < n;) {
-            ssize_t w = write(out, data + a, n - a);
-            if (w <= 0) throw Error("The SD card is full or cannot be written. A single file over 4 GB needs an exFAT card.");
+            if (inPart == PART_SIZE) nextPart();
+            const size_t room = (size_t) std::min<uint64_t>(n - a, PART_SIZE - inPart);
+            ssize_t w = write(out, data + a, room);
+            if (w <= 0) throw Error("The SD card is full or cannot be written.");
             a += (size_t) w;
+            inPart += (uint64_t) w;
         }
     };
 
@@ -226,17 +247,20 @@ std::string extractDisc(const std::string &zipPath, const std::string &destStem,
         }
     } catch (...) {
         close(fd);
-        close(out);
-        remove(partPath.c_str());
+        if (out >= 0) close(out);
+        for (auto &t : temps) remove(t.c_str());
         throw;
     }
 
     close(fd);
     close(out);
-    if (rename(partPath.c_str(), outPath.c_str()) != 0) {
-        remove(outPath.c_str());
-        if (rename(partPath.c_str(), outPath.c_str()) != 0) throw Error("The disc image could not be saved.");
-    }
+    removeDisc(outPath); // an older image here could leave a stray extra part behind
+    for (size_t i = 0; i < temps.size(); i++)
+        if (rename(temps[i].c_str(), discPartName(outPath, (int) i).c_str()) != 0) {
+            for (auto &t : temps) remove(t.c_str());
+            removeDisc(outPath);
+            throw Error("The disc image could not be saved.");
+        }
     progress(m.uncompressed, m.uncompressed);
     return outPath;
 }

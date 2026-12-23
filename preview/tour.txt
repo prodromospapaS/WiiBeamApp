@@ -1,4 +1,4 @@
-# Walks the whole UI: welcome, base-title pick, the Games catalog, Ready, and Settings (down to Clear cache).
+# Walks the whole UI: welcome, base-title pick, the Games catalog, Ready, and Settings (Keep downloaded games, SD card).
 until Welcome to WiiBeam
 shot 01-welcome
 key A
@@ -17,8 +17,11 @@ key DOWN
 key DOWN
 key DOWN
 key DOWN
+key A
+wait 300
+shot 13-settings-keep-on
 key DOWN
 key DOWN
 wait 300
-shot 13-settings-clear-cache
+shot 14-settings-sd-card
 quit

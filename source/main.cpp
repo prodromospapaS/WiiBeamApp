@@ -24,7 +24,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.6.3";
+const std::string APP_VERSION = "0.6.4";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
 const std::string COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
@@ -32,6 +32,7 @@ const std::string CATALOG_CACHE = HOME + "/archive_catalog.txt";
 
 std::string baseFolder, baseName;
 bool shutdownWhenDone = false;
+bool keepDownloads = false; // keep disc images in wiibeam/downloads after installing
 int defaultTarget = 0; // 0 = ask, 1 = USB, 2 = console memory
 std::string defaultMode;
 ui::LibraryState library;
@@ -99,7 +100,7 @@ void saveSettings() {
                              "\ntarget=" + std::to_string(defaultTarget) + "\nmode=" + defaultMode +
                              "\nhide_installed=" + (library.hideInstalled ? "1" : "0") + "\nregion=" + library.region +
                              "\ngenre=" + library.genre + "\nfavorites=" + joined(library.favorites) +
-                             "\ninstalled=" + joined(library.installed) + "\n";
+                             "\ninstalled=" + joined(library.installed) + "\nkeep_downloads=" + (keepDownloads ? "1" : "0") + "\n";
     if (!writeText(HOME + "/wiiu.txt", text)) throw Error("Settings could not be saved to the SD card.");
 }
 
@@ -130,6 +131,7 @@ void loadSettings() {
         else if (k == "genre") library.genre = v;
         else if (k == "favorites") library.favorites = set();
         else if (k == "installed") library.installed = set();
+        else if (k == "keep_downloads") keepDownloads = v == "1";
     }
 }
 
@@ -316,14 +318,25 @@ bool canInstall() {
                                             "will refuse the game. Continue anyway?");
 }
 
+// Blocks the HOME Menu while it exists and gives it back however the work ends, failures included. Nests.
+struct HomeBlock {
+    static inline int depth = 0;
+    HomeBlock() {
+        if (!depth++) ui::allowHome(false);
+    }
+    ~HomeBlock() {
+        if (!--depth) ui::allowHome(true);
+    }
+    HomeBlock(const HomeBlock &) = delete;
+};
+
 void installPackage(const Package &p, bool usb) {
-    ui::allowHome(false);
+    HomeBlock home;
     ui::work("Installing", [&] {
         ui::report(p.name, 0, 0, 2);
         console::install(PACKAGES + "/" + p.id, usb, p.name);
         removePackage(p.id);
     }, "", p.id);
-    ui::allowHome(true);
     library.installed.insert(p.id);
     trySaveSettings();
 }
@@ -347,14 +360,9 @@ void finished(const std::string &text, const std::string &coverId) {
 #endif
 }
 
-void convertAndInstall(const ui::Game &game, const std::string &mode) {
-    if (!exists(baseFolder + "/code/fw.img"))
-        throw Error("The base title \"" + baseName + "\" is no longer there. Choose another one in Settings.");
-    if (!canInstall()) return;
-    bool usb = false;
-    if (!chooseTarget(game.title, usb)) return;
-
-    ui::allowHome(false);
+// Builds the Wii U title for `game` (a disc image on the SD card) and installs it. The caller has already asked
+// every question; `usb` is the chosen install location.
+void convertAndInstall(const ui::Game &game, const std::string &mode, bool usb) {
     artwork::Pictures pictures;
     ui::work("Preparing", [&] {
         ui::report(game.title + "\nGetting the artwork", 0, 0, 0);
@@ -416,7 +424,6 @@ void convertAndInstall(const ui::Game &game, const std::string &mode) {
         throw;
     }
     installPackage({game.id, game.title, size}, usb);
-    finished(game.title + " is ready on the Wii U Menu.\n\nThe temporary package was removed from your SD card.", game.id);
 }
 
 // -- Pages ---------------------------------------------------------------------
@@ -460,39 +467,79 @@ bool chooseBase() {
     return true;
 }
 
+// Free space on the SD card, measured in the background (it can take a moment). UINT64_MAX if it is unknown.
+uint64_t sdFree() {
+    uint64_t free = UINT64_MAX, total = 0;
+    ui::work("SD card", [&] {
+        if (!console::sdSpace(free, total)) free = UINT64_MAX;
+    }, "");
+    return free;
+}
+
 void downloadAndInstall(const archive::Disc &d, const std::string &mode) {
     if (!exists(baseFolder + "/code/fw.img"))
         throw Error("The base title \"" + baseName + "\" is no longer there. Choose another one in Settings.");
+    // Every question comes before the download, so backing out never throws a finished download away.
     if (!canInstall()) return;
-    const uint64_t free = console::freeSpace(SD);
-    if (d.size && free < d.size * 2 + 64 * 1024 * 1024)
-        throw Error("The SD card needs about " + sizeText(d.size * 2) + " of free space to download and convert this game, but only " +
-                    sizeText(free) + " is free.");
-    if (d.size >= 4ull * 1024 * 1024 * 1024 &&
-        !ui::confirm("Large game", "This download is over 4 GB. A single file that big needs an SD card formatted as exFAT; a FAT32 "
-                                   "card cannot hold it.", "Continue"))
-        return;
+    bool usb = false;
+    if (!chooseTarget(d.cleanTitle, usb)) return;
 
-    ui::allowHome(false);
-    std::string image;
-    ui::work("Downloading", [&] {
-        image = archive::fetchGame(d, account, DOWNLOADS,
-                                   [&](const std::string &label, uint64_t done, uint64_t total) {
-                                       std::string text = d.cleanTitle + "\n" + label;
-                                       if (total) text += "  (" + sizeText(done) + " of " + sizeText(total) + ")";
-                                       ui::report(text, done, total, -1);
-                                   },
-                                   [] { return !ui::cancelled(); });
-    }, "Stop", d.gameId);
-
-    ui::Game game{image, d.gameId, d.cleanTitle, d.genre, fileExtension(image), 0, d.region};
-    try {
-        convertAndInstall(game, mode);
-    } catch (...) {
-        remove(image.c_str());
-        throw;
+    std::string image = archive::keptImage(d, DOWNLOADS); // kept from an earlier install
+    if (image.empty()) {
+        if (d.size > 0xFFFFFFFFull)
+            throw Error("This game downloads as a single " + sizeText(d.size) + " file. The Wii U only reads FAT32 SD cards, "
+                        "and FAT32 cannot hold a file over 4 GB, so this game cannot be downloaded.");
+        // The download and the disc image it holds are on the card together for a while. Every Wii disc image is
+        // 4.7 GB, or 8.5 GB on two layers. Converting is checked again with the exact size.
+        const uint64_t imageSize = d.size > 4699979776ull ? 8511160320ull : 4699979776ull;
+        const uint64_t needed = d.size + imageSize + 64 * 1024 * 1024, free = sdFree();
+        if (free != UINT64_MAX && free < needed)
+            throw Error("Installing this game needs about " + sizeText(needed) + " free on the SD card for the download and the disc "
+                        "image inside it, but only " + sizeText(free) + " is free.");
     }
-    remove(image.c_str());
+
+    std::string id;
+    {
+        HomeBlock home;
+        if (image.empty()) {
+            try {
+                ui::work("Downloading", [&] {
+                    image = archive::fetchGame(d, account, DOWNLOADS,
+                                               [&](const std::string &label, uint64_t done, uint64_t total) {
+                                                   std::string text = d.cleanTitle + "\n" + label;
+                                                   if (total) text += "  (" + sizeText(done) + " of " + sizeText(total) + ")";
+                                                   ui::report(text, done, total, -1);
+                                               },
+                                               [] { return !ui::cancelled(); });
+                }, "Stop", d.gameId);
+            } catch (...) {
+                if (!keepDownloads) archive::removePartialDownload(d, DOWNLOADS); // kept, it resumes next time
+                throw;
+            }
+        }
+
+        // The package is named by game ID. If Archive.org's name did not match one, the disc itself says.
+        id = d.gameId;
+        if (id.size() != 6) {
+            try {
+                id = readDiscInfo(image).id;
+            } catch (const Error &) {
+                id.clear();
+            }
+        }
+        try {
+            if (id.size() != 6) throw Error("The downloaded disc image could not be read. Try downloading it again.");
+            convertAndInstall({image, id, d.cleanTitle, d.genre, fileExtension(image), 0, d.region}, mode, usb);
+        } catch (...) {
+            if (!keepDownloads) removeDisc(image);
+            throw;
+        }
+        if (!keepDownloads) removeDisc(image);
+    }
+    finished(d.cleanTitle + " is ready on the Wii U Menu.\n\n" +
+                 (keepDownloads ? "Its disc image is kept in wiibeam/downloads (Settings > Downloaded games)."
+                                : "The download and temporary files were removed from your SD card."),
+             id);
 }
 
 ui::Result showGames() {
@@ -523,12 +570,13 @@ ui::Result showGames() {
         std::vector<archive::Disc> variants = catalog.variants(games[r.index].key);
         if (variants.empty()) continue;
         int chosen = 0;
+        uint64_t sdFreeNow = sdFree(); // shown on the page; measured once, as it can take a moment
         while (ui::running()) {
             const archive::Disc &d = variants[chosen];
             ui::Game g{d.key, d.gameId, d.cleanTitle, d.genre, "", d.size, d.region};
             const std::string variantLabel = variants.size() > 1 ? d.variantLabel(chosen == 0) : "";
             const ui::GamePageResult gp = ui::gamePage(g, modeNames, mode, false, library.installed.count(d.gameId),
-                                                       console::freeSpace(SD), "", "", true, variantLabel);
+                                                       sdFreeNow, "", "", true, variantLabel);
             if (gp.variantPickerRequested) {
                 std::vector<ui::Choice> choices;
                 for (size_t i = 0; i < variants.size(); i++) choices.push_back({variants[i].variantLabel(i == 0)});
@@ -546,7 +594,10 @@ ui::Result showGames() {
                 }
                 continue;
             }
-            if (gp.mode >= 0) attempt(d.cleanTitle, [&] { downloadAndInstall(variants[chosen], MODES[gp.mode].key); });
+            if (gp.mode >= 0) {
+                attempt(d.cleanTitle, [&] { downloadAndInstall(variants[chosen], MODES[gp.mode].key); });
+                sdFreeNow = sdFree();
+            }
             break;
         }
     }
@@ -607,16 +658,33 @@ ui::Result showReady() {
     return {};
 }
 
+// "12.3 GB free of 29.7 GB", measured in the background.
+std::string sdSpaceText() {
+    uint64_t free = 0, total = 0;
+    bool ok = false;
+    ui::work("SD card", [&] { ok = console::sdSpace(free, total); }, "");
+    if (!ok) return "Could not be measured.";
+    return sizeText(free) + " free" + (total ? " of " + sizeText(total) : "") + ".";
+}
+
 ui::Result showSettings() {
+    enum Row { Base, Target, HideInstalled, TurnOff, Keep, Downloaded, SdCard, Account, HideDemos, ClearCache, Version };
     int at = 0;
+    std::string sdText = sdSpaceText(); // measuring can take a moment, so only on entering and after changes
     while (ui::running()) {
         const char *target = defaultTarget == 1 ? "USB storage" : defaultTarget == 2 ? "Console memory" : "Ask each time";
+        const uint64_t downloaded = folderSize(DOWNLOADS);
         const ui::Result r = ui::list("",
                                       {{"Base title", baseName},
                                        {"Default install target", target},
                                        {"Hide installed games", library.hideInstalled ? "On" : "Off"},
                                        {"Turn off when done", shutdownWhenDone ? "On. Shuts down the Wii U after installing."
                                                                                : "Off. Stays on after installing."},
+                                       {"Keep downloaded games", keepDownloads ? "On. Disc images stay on the SD card for reinstalling."
+                                                                               : "Off. Deleted once the game is installed."},
+                                       {"Downloaded games", downloaded ? sizeText(downloaded) + " in wiibeam/downloads. Select to delete."
+                                                                       : "None on the SD card."},
+                                       {"SD card", sdText},
                                        {"Archive.org account", account.signedIn() ? "Signed in as " + account.screenname
                                                                                    : "Not signed in. Most games need no account."},
                                        {"Hide demos & prototypes", account.hideNonRetail ? "On" : "Off"},
@@ -625,23 +693,41 @@ ui::Result showSettings() {
                                       at, ui::SettingsTab);
         at = r.focus;
         if (r.tab != ui::NoTab) return r;
-        if (r.index == 0 && chooseBase()) ui::message("Base title", "New games will use this title.");
-        if (r.index == 1) defaultTarget = (defaultTarget + 1) % 3;
-        if (r.index == 2) library.hideInstalled = !library.hideInstalled;
-        if (r.index == 3) shutdownWhenDone = !shutdownWhenDone;
-        if (r.index >= 1 && r.index <= 3) trySaveSettings();
-        if (r.index == 4) accountSettings();
-        if (r.index == 5) {
+        switch (r.index) {
+        case Base:
+            if (chooseBase()) ui::message("Base title", "New games will use this title.");
+            break;
+        case Target: defaultTarget = (defaultTarget + 1) % 3; break;
+        case HideInstalled: library.hideInstalled = !library.hideInstalled; break;
+        case TurnOff: shutdownWhenDone = !shutdownWhenDone; break;
+        case Keep: keepDownloads = !keepDownloads; break;
+        case Downloaded:
+            if (downloaded && ui::confirm("Downloaded games", "Delete the " + sizeText(downloaded) + " of downloaded games, unfinished "
+                                                              "downloads included? Installed games are not affected.", "Delete")) {
+                ui::work("Deleting", [&] {
+                    console::removeFolder(DOWNLOADS);
+                    mkdir(DOWNLOADS.c_str(), 0777);
+                }, "");
+                sdText = sdSpaceText();
+            }
+            break;
+        case SdCard: sdText = sdSpaceText(); break;
+        case Account: accountSettings(); break;
+        case HideDemos:
             account.hideNonRetail = !account.hideNonRetail;
             saveAccount();
             if (catalog.loaded())
                 attempt("Games", [&] { ui::work("Games", [&] { catalog.load(account.hideNonRetail, [] { return !ui::cancelled(); }); }); });
+            break;
+        case ClearCache:
+            if (ui::confirm("Clear cache", "Delete cached game covers and the downloaded catalog? They are fetched again when needed.", "Clear")) {
+                ui::work("Clearing", [&] { clearCache(); }, "");
+                sdText = sdSpaceText();
+                ui::message("Clear cache", "Cached covers and catalog data were removed.");
+            }
+            break;
         }
-        if (r.index == 6 &&
-            ui::confirm("Clear cache", "Delete cached game covers and the downloaded catalog? They are fetched again when needed.", "Clear")) {
-            ui::work("Clearing", [&] { clearCache(); }, "");
-            ui::message("Clear cache", "Cached covers and catalog data were removed.");
-        }
+        if (r.index >= Target && r.index <= Keep) trySaveSettings();
     }
     return {};
 }

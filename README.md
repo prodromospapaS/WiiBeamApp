@@ -33,13 +33,21 @@ open: the HOME Menu is blocked while it works. If installing fails, the converte
 
 If no Wii title is installed, copy the `code`, `content` and `meta` folders of one you dumped to `wiibeam/base`.
 
-### Online
+### Games
 
-The **Online** page lists the games in Archive.org's Wii Redump collections. Pick one, choose a version if more than one
-exists, and it downloads to the SD card, unpacks, and converts and installs like a local dump. The download resumes if
-it is interrupted. Most games download without an account; if a collection asks you to sign in, add your Archive.org
-email and password under **Settings → Archive.org account**, which are sent only to Archive.org and kept on the SD card.
-A single download over 4 GB needs an SD card formatted as exFAT, since FAT32 cannot hold a file that large.
+The **Games** page lists the games in Archive.org's Wii Redump collections. Pick one, choose a version if more than one
+exists, and it downloads to the SD card, unpacks, and converts and installs. Where to install and the other questions
+come before the download starts. Most games download without an account; if a collection asks you to sign in, add your
+Archive.org email and password under **Settings → Archive.org account**, which are sent only to Archive.org and kept on
+the SD card.
+
+By default the download is deleted once the game is installed, and a stopped download is removed. Turn on
+**Settings → Keep downloaded games** to keep disc images in `wiibeam/downloads` (a reinstall then skips the download)
+and to resume stopped downloads. **Settings → Downloaded games** shows their size and deletes them, and **Settings →
+SD card** shows the card's free space.
+
+The Wii U reads only FAT32 SD cards, which hold at most 4 GB per file, so extracted disc images are saved in parts
+(`.iso`, `.is1`, ...). A few Archive.org downloads are themselves a single file over 4 GB; those cannot be downloaded.
 
 ### Formats
 
@@ -60,7 +68,7 @@ side by side. The package needs hashes of up to 256 MB of data that comes later,
 going back and forth on the SD card.
 
 The encryption keys are read from the console, kept in memory and never saved or sent. Apart from downloading games on
-the Online page, the app only goes online for covers, menu artwork and descriptions, and works without them.
+the Games page, the app only goes online for covers, menu artwork and descriptions, and works without them.
 
 ## Development
 

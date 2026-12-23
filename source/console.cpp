@@ -1,6 +1,7 @@
 #include "console.h"
 #include "ui.h"
 #include <algorithm>
+#include <coreinit/filesystem_fsa.h>
 #include <coreinit/ios.h>
 #include <coreinit/mcp.h>
 #include <coreinit/memdefaultheap.h>
@@ -144,7 +145,24 @@ Keys keys() {
     return k;
 }
 
+bool sdSpace(uint64_t &free, uint64_t &total) {
+    free = total = 0;
+    FSAInit();
+    const FSAClientHandle client = FSAAddClient(nullptr);
+    if (client < 0) return false;
+    FSADeviceInfo info{};
+    const bool ok = FSAGetFreeSpaceSize(client, "/vol/external01", &free) >= 0;
+    if (ok && FSAGetDeviceInfo(client, "/vol/external01", &info) >= 0)
+        total = info.deviceSizeInSectors * info.deviceSectorSize;
+    FSADelClient(client);
+    return ok;
+}
+
 uint64_t freeSpace(const std::string &folder) {
+    if (folder.rfind("fs:/vol/external01", 0) == 0) { // statvfs() refuses the SD card
+        uint64_t free = 0, total = 0;
+        return sdSpace(free, total) ? free : UINT64_MAX;
+    }
     struct statvfs s {};
     if (statvfs(folder.c_str(), &s) != 0) return UINT64_MAX; // unknown: let the write itself decide
     return (uint64_t) s.f_bavail * (s.f_frsize ? s.f_frsize : s.f_bsize);

@@ -9,8 +9,9 @@
 namespace zip {
 
 // Extracts the first disc image found in `zipPath` to `destStem` plus the image's own extension (for example
-// "<downloads>/RSPE01" -> "<downloads>/RSPE01.iso"). Returns the written path. `progress(done, total)` counts
-// uncompressed bytes; throws Error on a broken archive and Stopped if `proceed` returns false.
+// "<downloads>/RSPE01" -> "<downloads>/RSPE01.iso"), split into FAT32-sized parts (.iso, .is1, ...; see disc.h).
+// Returns the path of the first part. `progress(done, total)` counts uncompressed bytes; throws Error on a broken
+// archive and Stopped if `proceed` returns false.
 std::string extractDisc(const std::string &zipPath, const std::string &destStem,
                         const std::function<void(uint64_t done, uint64_t total)> &progress,
                         const std::function<bool()> &proceed);

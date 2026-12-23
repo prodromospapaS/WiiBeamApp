@@ -17,6 +17,15 @@ struct DiscInfo {
 bool isDiscFile(const std::string &name);
 DiscInfo readDiscInfo(const std::string &path); // throws Error if it is not a Wii disc
 
+// FAT32, the only SD card format the Wii U reads, holds at most 4 GiB per file, and every Wii disc image is larger.
+// Images are therefore kept in parts the way USB loaders do: name.iso, name.is1, name.is2, ... (or .wbfs, .wbf1, ...).
+constexpr uint64_t PART_SIZE = 0xFFFF8000; // 4 GiB less 32 KiB, a whole number of disc sectors
+constexpr int MAX_PARTS = 10;
+// The path of part `index` (0 is `path` itself), or "" if images with this extension cannot be split.
+std::string discPartName(const std::string &path, int index);
+void removeDisc(const std::string &path); // the image and all its parts
+uint64_t discSize(const std::string &path); // all parts together, 0 if there is no such image
+
 // A file that may continue in .wbf1, .wbf2, ... or .is1, .is2, ...
 class PartFile {
 public:

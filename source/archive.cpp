@@ -543,19 +543,42 @@ void login(Account &a, const std::string &email, const std::string &password) {
     a.enabled = true;
 }
 
+namespace {
+std::string zipPathFor(const Disc &d, const std::string &downloadsDir) {
+    std::string base = d.name;
+    if (size_t slash = base.find_last_of("/\\"); slash != std::string::npos) base = base.substr(slash + 1);
+    return downloadsDir + "/" + base;
+}
+// Named by the disc's own key: revisions of one game share a game ID, so the ID alone could pick the wrong image.
+std::string imageStem(const Disc &d, const std::string &downloadsDir) { return downloadsDir + "/" + d.key; }
+} // namespace
+
+std::string keptImage(const Disc &d, const std::string &downloadsDir) {
+    for (const char *ext : {".iso", ".wbfs", ".rvz", ".wia"}) {
+        const std::string path = imageStem(d, downloadsDir) + ext;
+        struct stat st {};
+        if (stat(path.c_str(), &st) == 0) return path;
+    }
+    return "";
+}
+
+void removePartialDownload(const Disc &d, const std::string &downloadsDir) {
+    const std::string part = zipPathFor(d, downloadsDir) + ".part";
+    remove(part.c_str());
+    remove((part + ".ranges").c_str());
+}
+
 std::string fetchGame(const Disc &d, const Account &a, const std::string &downloadsDir,
                       const std::function<void(const std::string &, uint64_t, uint64_t)> &progress,
                       const std::function<bool()> &proceed) {
     mkdir(downloadsDir.c_str(), 0777);
-    std::string base = d.name;
-    if (size_t slash = base.find_last_of("/\\"); slash != std::string::npos) base = base.substr(slash + 1);
-    const std::string zipPath = downloadsDir + "/" + base;
+    const std::string zipPath = zipPathFor(d, downloadsDir);
 
     net::download(
         d.downloadUrl(), zipPath, d.size, authHeaders(a),
         [&](uint64_t done, uint64_t total) { progress("Downloading", done, total); }, proceed);
 
-    const std::string stem = downloadsDir + "/" + (d.gameId.size() == 6 ? d.gameId : d.key);
+    const std::string stem = imageStem(d, downloadsDir);
     std::string image;
     try {
         image = zip::extractDisc(

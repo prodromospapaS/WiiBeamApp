@@ -68,6 +68,10 @@ void login(Account &a, const std::string &email, const std::string &password);
 std::string fetchGame(const Disc &d, const Account &a, const std::string &downloadsDir,
                       const std::function<void(const std::string &label, uint64_t done, uint64_t total)> &progress,
                       const std::function<bool()> &proceed);
+// The disc image a previous fetchGame left in `downloadsDir`, or "" if there is none.
+std::string keptImage(const Disc &d, const std::string &downloadsDir);
+// Removes what a stopped or failed download left behind (the partial archive and its progress file).
+void removePartialDownload(const Disc &d, const std::string &downloadsDir);
 
 // Loads GameTDB title/genre data (from /vol/content) once so the catalog can resolve covers and genres. Safe to
 // call more than once.

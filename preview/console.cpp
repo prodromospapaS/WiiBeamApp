@@ -19,6 +19,11 @@ std::vector<Title> wiiTitles() {
 Keys keys() { return {}; }
 
 uint64_t freeSpace(const std::string &) { return 12000000000; }
+bool sdSpace(uint64_t &free, uint64_t &total) {
+    free = 12000000000;
+    total = 15931539456; // a typical "16 GB" card
+    return true;
+}
 
 void install(const std::string &folder, bool, const std::string &name) {
     for (const char *f : {"title.tmd", "title.tik", "title.cert", "00000000.app"})
