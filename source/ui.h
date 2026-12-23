@@ -32,7 +32,7 @@ struct Choice {
 };
 
 // The main pages share a tab bar. Other lists have none.
-enum Tab { NoTab = -1, GamesTab, ReadyTab, SettingsTab };
+enum Tab { NoTab = -1, GamesTab, WiiUTab, InstalledTab, ReadyTab, SettingsTab };
 struct Result {
     int index = -1;  // chosen item, or -1
     int tab = NoTab; // the user switched to this tab

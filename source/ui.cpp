@@ -511,8 +511,8 @@ private:
     }
 };
 
-const char *TABS[] = {"Games", "Ready", "Settings"};
-constexpr int TAB_COUNT = 3;
+const char *TABS[] = {"Wii", "Wii U", "Installed", "Ready", "Settings"};
+constexpr int TAB_COUNT = 5;
 
 // Returns the tab the user switched to, or NoTab.
 int tabBar(Screen &s, int current) {
@@ -837,12 +837,12 @@ Result list(const std::string &title, const std::vector<Choice> &items, int star
         if (items.empty()) text(empty, W / 2, 300, LARGE, DIM, Center, 900, true);
         std::vector<Hint> hints;
         if (tab != NoTab) hints.push_back({R, "L R", "Switch page"});
-        if (tab == ReadyTab) hints.push_back({Y, "Y", "Refresh"});
+        if (tab == ReadyTab || tab == InstalledTab) hints.push_back({Y, "Y", "Refresh"});
         if (!items.empty()) hints.push_back({A, "A", "Select"});
         if (tab == NoTab) hints.push_back({B, "B", "Back"});
         s.hints(hints);
         if (in.held || in.touching || std::abs(in.fling) > 0.5f) quiet = SDL_GetTicks();
-        out.refresh = tab == ReadyTab && (s.pressed(Y) || (moving && SDL_GetTicks() - quiet > 4000));
+        out.refresh = (tab == ReadyTab || tab == InstalledTab) && (s.pressed(Y) || (moving && SDL_GetTicks() - quiet > 4000));
         out.focus = s.focus;
         bool back = tab == NoTab && s.pressed(B);
         s.end();

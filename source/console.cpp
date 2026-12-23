@@ -129,13 +129,74 @@ std::vector<Title> wiiTitles() {
         if (!exists(folder + "/code/fw.img") || !exists(folder + "/code/htk.bin")) continue;
         std::string name = xmlText(folder + "/meta/meta.xml", "shortname_en");
         const bool injected = path.find("/00050002/") != std::string::npos;
-        out.push_back({folder, name.empty() ? path : name, device, injected});
+        out.push_back({folder, name.empty() ? path : name, device, injected, path, t.titleId,
+                       injected ? "Wii Inject" : "Wii VC"});
     }
     std::sort(out.begin(), out.end(), [](auto &a, auto &b) {
         if (a.injected != b.injected) return !a.injected; // official Wii VC titles first
         return a.name < b.name;
     });
     return out;
+}
+
+std::vector<Title> installedTitles() {
+    if (!mocha) throw Error("Aroma's MochaPayload is needed to read installed titles. Update Aroma and try again.");
+    Mcp mcp;
+    int count = MCP_TitleCount(mcp.handle);
+    std::vector<Title> out;
+    if (count <= 0) return out;
+    uint32_t bytes = count * sizeof(MCPTitleListType), found = 0;
+    auto list = aligned<MCPTitleListType>(bytes);
+    if (MCP_TitleList(mcp.handle, &found, list.get(), bytes) < 0) throw Error("Installed titles could not be listed.");
+    for (uint32_t i = 0; i < found && i < (uint32_t) count; i++) {
+        const auto &t = list.get()[i];
+        const uint32_t high = (uint32_t) (t.titleId >> 32);
+        if (high != 0x00050000 && high != 0x00050002 && high != 0x0005000E && high != 0x0005000C) continue;
+        std::string path(t.path, strnlen(t.path, sizeof t.path));
+        std::string folder, device;
+        if (path.rfind("/vol/storage_usb01", 0) == 0) {
+            folder = "storage_usb:" + path.substr(18);
+            device = "USB";
+        } else if (path.rfind("/vol/storage_mlc01", 0) == 0) {
+            folder = "storage_mlc:" + path.substr(18);
+            device = "NAND";
+        } else {
+            continue;
+        }
+        const bool isWii = exists(folder + "/code/fw.img") && exists(folder + "/code/htk.bin");
+        const bool injected = high == 0x00050002;
+        std::string kind = isWii                  ? (injected ? "Wii Inject" : "Wii VC")
+                           : high == 0x0005000E   ? "Update"
+                           : high == 0x0005000C   ? "DLC"
+                           : high == 0x00050002   ? "Wii U Demo"
+                                                  : "Wii U";
+        std::string name = xmlText(folder + "/meta/meta.xml", "shortname_en");
+        if (name.empty()) {
+            char tid[20];
+            snprintf(tid, sizeof tid, "%016llX", (unsigned long long) t.titleId);
+            name = tid;
+        }
+        out.push_back({folder, name, device, injected, path, t.titleId, kind});
+    }
+    std::sort(out.begin(), out.end(), [](auto &a, auto &b) {
+        if (a.name != b.name) return a.name < b.name;
+        return a.kind < b.kind;
+    });
+    return out;
+}
+
+void uninstallTitle(const Title &t) {
+    if (!mocha) throw Error("Aroma's MochaPayload is needed to uninstall titles. Update Aroma and try again.");
+    if (t.rawPath.empty()) throw Error("This title cannot be uninstalled.");
+    Mcp mcp;
+    auto info = aligned<MCPInstallTitleInfo>(sizeof(MCPInstallTitleInfo));
+    int e = MCP_UninstallTitleAsync(mcp.handle, t.rawPath.c_str(), info.get());
+    if (e < 0) throw Error("The uninstall could not start (" + code(e) + ").");
+    auto check = aligned<MCPTitleListType>(sizeof(MCPTitleListType));
+    for (int i = 0; i < 300; i++) { // up to 30 seconds
+        if (t.titleId && MCP_GetTitleInfo(mcp.handle, t.titleId, check.get()) < 0) return;
+        OSSleepTicks(OSMillisecondsToTicks(100));
+    }
 }
 
 Keys keys() {

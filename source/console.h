@@ -7,17 +7,22 @@
 // Everything that touches the Wii U itself: installed titles, keys and installing.
 namespace console {
 struct Title {
-    std::string folder; // readable path, e.g. "storage_usb:/usr/title/00050000/10179b00"
+    std::string folder;   // readable path, e.g. "storage_usb:/usr/title/00050000/10179b00"
     std::string name;
-    std::string device; // "USB" or "NAND"
+    std::string device;   // "USB" or "NAND"
     bool injected = false; // true for 00050002 injected titles (prefer official 00050000 Wii VC titles)
+    std::string rawPath;  // e.g. "/vol/storage_usb01/usr/title/00050000/10179b00"
+    uint64_t titleId = 0;
+    std::string kind;     // "Wii VC", "Wii Inject", "Wii U", "Update", "DLC"
 };
 
 void init();
 void cleanup();
 bool signaturePatches();
 bool usbAttached();
-std::vector<Title> wiiTitles(); // installed Wii titles that can serve as the base
+std::vector<Title> wiiTitles();       // installed Wii titles that can serve as the base
+std::vector<Title> installedTitles(); // installed Wii & Wii U games/updates/DLC
+void uninstallTitle(const Title &t);  // permanently removes an installed title from USB/NAND
 struct Keys {
     Key wii, wiiu; // the same on every console. They are only kept in memory.
 };

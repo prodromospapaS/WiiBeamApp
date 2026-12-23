@@ -4,6 +4,7 @@
 #include "convert.h"
 #include "disc.h"
 #include "net.h"
+#include "nus.h"
 #include "ui.h"
 #include <SDL.h>
 #undef main
@@ -24,11 +25,12 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.6.13";
+const std::string APP_VERSION = "0.7.0";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
 const std::string COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
 const std::string CATALOG_CACHE = HOME + "/archive_catalog.txt";
+const std::string NUS_LIST = HOME + "/nus.txt";
 
 std::string baseFolder, baseName;
 bool shutdownWhenDone = false;
@@ -625,6 +627,166 @@ void downloadAndInstall(const archive::Disc &d, const std::string &mode) {
              id);
 }
 
+void downloadAndInstallWiiU(const nus::Entry &entry) {
+    if (!canInstall()) return;
+    bool usb = false;
+    if (!chooseTarget(entry.name, usb)) return;
+    const std::string pkgId = "nus_" + entry.titleId;
+    const std::string outDir = packageFolder(pkgId);
+    mkdir((SD + PACKAGES).c_str(), 0777);
+    console::removeFolder(outDir);
+    if (mkdir(outDir.c_str(), 0777) != 0) throw Error("The SD card could not be written.");
+    const console::Keys keys = console::keys();
+    try {
+        HomeBlock home;
+        ui::work("Downloading Wii U title", [&] {
+            Uint64 since = 0;
+            uint64_t before = 0, speed = 0;
+            nus::fetchTitle(
+                entry, outDir, keys.wiiu,
+                [&](const std::string &stage, uint64_t done, uint64_t total) {
+                    const Uint64 now = SDL_GetTicks64();
+                    if (!since || done < before) {
+                        since = now;
+                        before = done;
+                        speed = 0;
+                    } else if (now - since >= 1500) {
+                        const uint64_t latest = (done - before) * 1000 / (now - since);
+                        speed = speed ? (speed * 2 + latest) / 3 : latest;
+                        since = now;
+                        before = done;
+                    }
+                    const std::string amount = total ? sizeText(done) + " / " + sizeText(total) : stage;
+                    const std::string eta =
+                        (speed && total > done) ? timeText((total - done) / speed) : (total ? "Measuring..." : "—");
+                    ui::reportProgress({entry.name, "Nintendo CDN", amount, speed ? speedText(speed) : "—", eta}, done,
+                                       total, 0);
+                },
+                [] { return !ui::cancelled(); });
+        }, "Stop");
+
+        ui::work("Installing", [&] {
+            ui::reportProgress({entry.name, "Writing...", "", usb ? "USB" : "Console", "—"}, 0, 0, 4);
+            console::install(PACKAGES + "/" + pkgId, usb, entry.name);
+        }, "");
+    } catch (...) {
+        console::removeFolder(outDir);
+        throw;
+    }
+    console::removeFolder(outDir);
+    ui::message("Installed", entry.name + " is ready on the Wii U Menu.");
+}
+
+ui::Result showWiiU() {
+    auto entries = nus::loadList(NUS_LIST);
+    int at = 0;
+    while (ui::running()) {
+        std::vector<ui::Choice> rows;
+        rows.push_back({"Add Wii U title", "Enter Title ID (and optional Title Key) for NUS download."});
+        for (const auto &e : entries) {
+            std::string detail = e.titleId + (e.titleKey.empty() ? " · Public ticket (cetk)" : " · Key saved");
+            rows.push_back({e.name, detail});
+        }
+        const ui::Result r = ui::list("", rows, at, ui::WiiUTab);
+        if (r.tab != ui::NoTab) return r;
+        if (r.index < 0) return r;
+        at = r.focus;
+        if (r.index == 0) {
+            std::string tid, key, name;
+            if (!ui::keyboard("Title ID", "16 hex characters (e.g. 0005000010101D00)", tid, 16, "Next", false, true))
+                continue;
+            for (char &c : tid)
+                if (c >= 'a' && c <= 'f') c -= 32;
+            if (!nus::validTitleId(tid)) {
+                ui::message("Invalid Title ID", "Enter exactly 16 hexadecimal characters (0-9, A-F).");
+                continue;
+            }
+            if (!ui::keyboard("Title Key (optional)", "32 hex chars if NUS has no public ticket", key, 32, "Next", false, true))
+                continue;
+            for (char &c : key)
+                if (c >= 'a' && c <= 'f') c -= 32;
+            if (!nus::validTitleKey(key)) {
+                ui::message("Invalid Title Key", "Leave blank or enter exactly 32 hexadecimal characters (0-9, A-F).");
+                continue;
+            }
+            ui::keyboard("Display name (optional)", "Shown in the Wii U list", name, 48, "Save", false, true);
+            if (name.empty()) name = tid;
+            entries.push_back({tid, key, name});
+            nus::saveList(NUS_LIST, entries);
+            continue;
+        }
+        const size_t idx = (size_t) (r.index - 1);
+        if (idx >= entries.size()) continue;
+        const nus::Entry selected = entries[idx];
+        const int pick = ui::list(selected.name, {{"Download and install", "Downloads from NUS to USB or Console memory."},
+                                                  {"Remove from list", "Does not uninstall from the console."}}).index;
+        if (pick == 0) attempt(selected.name, [&] { downloadAndInstallWiiU(selected); });
+        else if (pick == 1) {
+            entries.erase(entries.begin() + (ptrdiff_t) idx);
+            nus::saveList(NUS_LIST, entries);
+        }
+    }
+    return {};
+}
+
+ui::Result showInstalled() {
+    std::vector<console::Title> titles;
+    auto load = [&] {
+        titles.clear();
+        attempt("Installed", [&] { ui::work("Installed", [&] { titles = console::installedTitles(); }, ""); });
+    };
+    load();
+    int at = 0;
+    while (ui::running()) {
+        std::vector<ui::Choice> rows;
+        for (const auto &t : titles) {
+            char tid[20];
+            snprintf(tid, sizeof tid, "%016llX", (unsigned long long) t.titleId);
+            const std::string detail = t.kind + " · " + (t.device == "USB" ? "USB" : "NAND") + " · " + tid;
+            rows.push_back({t.name, detail, -1, t.injected ? ui::Choice::Bad : ui::Choice::Normal});
+        }
+        const ui::Result r =
+            ui::list("", rows, at, ui::InstalledTab, "No Wii or Wii U games found.\nPress Y to refresh.");
+        if (r.tab != ui::NoTab) return r;
+        if (r.refresh) {
+            at = r.focus;
+            load();
+            continue;
+        }
+        if (r.index < 0) return r;
+        at = r.focus;
+        const console::Title chosen = titles[r.index];
+        const bool canBase = chosen.kind == "Wii VC" || chosen.kind == "Wii Inject";
+        std::vector<ui::Choice> actions;
+        actions.push_back({"Delete from console", "Permanently removes this title from " + chosen.device + ".", -1,
+                           ui::Choice::Bad});
+        if (canBase) actions.push_back({"Use as base title", chosen.injected ? "Injected (not recommended)." : "Official Wii VC base."});
+        const int pick = ui::list(chosen.name, actions).index;
+        if (pick == 0) {
+            if (ui::confirm("Delete " + chosen.name + "?",
+                            "This permanently uninstalls \"" + chosen.name + "\" (" + chosen.kind + ") from " +
+                                (chosen.device == "USB" ? "USB storage" : "console memory") +
+                                ". This cannot be undone.",
+                            "Delete")) {
+                if (attempt("Delete", [&] {
+                        ui::work("Deleting", [&] {
+                            ui::report(chosen.name + "\nUninstalling...", 0, 0);
+                            console::uninstallTitle(chosen);
+                        }, "");
+                    })) {
+                    if (baseFolder == chosen.folder) baseFolder.clear(), baseName.clear(), trySaveSettings();
+                    ui::message("Deleted", chosen.name + " was removed.");
+                    load();
+                }
+            }
+        } else if (pick == 1 && canBase) {
+            setBase(chosen);
+            ui::message("Base title", chosen.name + " is now selected as the base title.");
+        }
+    }
+    return {};
+}
+
 ui::Result showGames() {
     static ui::LibraryState onlineState;
     if (!catalog.loaded()) {
@@ -846,9 +1008,11 @@ int main() {
         if (ui::running()) chooseBase();
     }
     for (int tab = ui::GamesTab; ui::running();) {
-        const ui::Result r = tab == ui::GamesTab   ? showGames()
-                             : tab == ui::ReadyTab ? showReady()
-                                                   : showSettings();
+        const ui::Result r = tab == ui::GamesTab       ? showGames()
+                             : tab == ui::WiiUTab      ? showWiiU()
+                             : tab == ui::InstalledTab ? showInstalled()
+                             : tab == ui::ReadyTab     ? showReady()
+                                                       : showSettings();
         if (r.tab != ui::NoTab) tab = r.tab;
     }
 

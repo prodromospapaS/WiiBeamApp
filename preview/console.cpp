@@ -13,8 +13,12 @@ bool usbAttached() { return true; }
 
 std::vector<Title> wiiTitles() {
     std::string base = getenv("PREVIEW_BASE");
-    return {{base, "Example Wii Title", "USB"}, {base, "Another Wii Title", "NAND"}};
+    return {{base, "Example Wii Title", "USB", false, "/vol/storage_usb01/usr/title/00050000/10179b00", 0x0005000010179B00ULL, "Wii VC"},
+            {base, "Another Wii Title", "NAND", true, "/vol/storage_mlc01/usr/title/00050002/43883200", 0x0005000243883200ULL, "Wii Inject"}};
 }
+
+std::vector<Title> installedTitles() { return wiiTitles(); }
+void uninstallTitle(const Title &) {}
 
 Keys keys() { return {}; }
 
