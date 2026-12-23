@@ -1037,7 +1037,7 @@ ui::Result showGames() {
             ui::Game g{d.key, d.gameId, d.cleanTitle, d.genre, "", d.size, d.region};
             const std::string variantLabel = variants.size() > 1 ? d.variantLabel(chosen == 0) : "";
             const ui::GamePageResult gp = ui::gamePage(g, modeNames, mode, false, library.installed.count(d.gameId),
-                                                       sdFreeNow, "", "", true, variantLabel);
+                                                       sdFreeNow, "", archive::synopsisFor(d.gameId), true, variantLabel);
             if (gp.variantPickerRequested) {
                 std::vector<ui::Choice> choices;
                 for (size_t i = 0; i < variants.size(); i++) choices.push_back({variants[i].variantLabel(i == 0)});

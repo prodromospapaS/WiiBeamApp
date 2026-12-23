@@ -38,6 +38,7 @@ const std::map<std::string, std::string> REGION_ID_PREF = {
     {"Netherlands", "HP"}, {"Scandinavia", "P"}, {"Russia", "RP"}, {"Taiwan", "W"}, {"China", "C"}, {"Asia", "KWJ"}};
 
 std::map<std::string, std::string> genreById;         // id -> genre
+std::map<std::string, std::string> descById;          // id -> synopsis
 std::map<std::string, std::vector<std::string>> byNorm; // normalized title -> ids
 bool dataLoaded = false;
 
@@ -340,6 +341,18 @@ void initData() {
             for (const auto &kv : root.object) genreById[kv.first] = kv.second.asString();
     } catch (const Error &) {
     }
+    try {
+        std::string text = readFile("/vol/content/wii-descs.txt");
+        for (size_t at = 0; at < text.size();) {
+            size_t end = std::min(text.find('\n', at), text.size());
+            std::string l = text.substr(at, end - at);
+            at = end + 1;
+            if (l.empty() || l[0] == '#') continue;
+            size_t tab = l.find('\t');
+            if (tab == 6) descById[l.substr(0, 6)] = l.substr(tab + 1);
+        }
+    } catch (const Error &) {
+    }
 }
 
 // -- Catalog ------------------------------------------------------------------
@@ -468,6 +481,15 @@ std::vector<RawEntry> fetchItem(const std::string &item, const std::function<boo
 std::string coverIdFor(const std::string &name, const std::string &region) {
     initData();
     return resolveId(name, region);
+}
+
+std::string synopsisFor(const std::string &id) {
+    initData();
+    if (id.size() < 3) return "";
+    if (auto it = descById.find(id); it != descById.end()) return it->second;
+    for (const auto &kv : descById) // another region's revision of the same game (same 3-char serial)
+        if (kv.first.compare(0, 3, id, 0, 3) == 0) return kv.second;
+    return "";
 }
 
 void Catalog::load(bool hideNonRetail, const std::function<bool()> &proceed, bool forceRefresh) {
