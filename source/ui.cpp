@@ -226,10 +226,14 @@ SDL_mutex *coverLock;
 SDL_cond *coverSignal;
 constexpr int COVER_THREADS = 3;
 SDL_Thread *coverThreads[COVER_THREADS]{};
+std::atomic<bool> coverDone[COVER_THREADS]{}; // set by each thread as it leaves
+SDL_cond *coverExited;
+bool coversAbandoned = false; // a thread was still busy when the app quit
 std::atomic<bool> coverStop{false};
 std::function<std::string(const std::string &)> coverSource;
 
-int loadCovers(void *) {
+int loadCovers(void *slot) {
+    const int index = (int) (intptr_t) slot;
     SDL_LockMutex(coverLock);
     while (!coverStop) {
         if (coverQueue.empty()) {
@@ -257,6 +261,8 @@ int loadCovers(void *) {
             covers[id].state = surface ? Cover::Loaded : Cover::Missing;
         }
     }
+    coverDone[index] = true;
+    SDL_CondBroadcast(coverExited);
     SDL_UnlockMutex(coverLock);
     return 0;
 }
@@ -616,39 +622,59 @@ void init() {
     job.lock = SDL_CreateMutex();
     coverLock = SDL_CreateMutex();
     coverSignal = SDL_CreateCond();
+    coverExited = SDL_CreateCond();
     coverStop = false;
     for (int i = 0; i < COVER_THREADS; i++) {
-        coverThreads[i] = SDL_CreateThreadWithStackSize(loadCovers, "covers", 256 * 1024, nullptr);
+        coverDone[i] = false;
+        coverThreads[i] = SDL_CreateThreadWithStackSize(loadCovers, "covers", 256 * 1024, (void *) (intptr_t) i);
     }
 }
 
-void stopCovers() {
+// Asks the cover threads to stop and waits at most `limitMs` for them. A thread still busy after that (for example
+// stuck in a network call) is detached so quitting never waits on it. Returns true if every thread has ended.
+bool stopCovers(Uint32 limitMs) {
     bool any = false;
     for (auto *t : coverThreads)
         if (t) any = true;
-    if (!any) return;
+    if (!any) return !coversAbandoned;
     SDL_LockMutex(coverLock);
     coverStop = true;
     SDL_CondBroadcast(coverSignal);
-    SDL_UnlockMutex(coverLock);
-    for (auto *&t : coverThreads) {
-        if (t) {
-            SDL_WaitThread(t, nullptr);
-            t = nullptr;
-        }
+    const Uint32 until = SDL_GetTicks() + limitMs;
+    for (;;) {
+        bool allDone = true;
+        for (int i = 0; i < COVER_THREADS; i++)
+            if (coverThreads[i] && !coverDone[i]) allDone = false;
+        const Uint32 now = SDL_GetTicks();
+        if (allDone || now >= until) break;
+        SDL_CondWaitTimeout(coverExited, coverLock, until - now);
     }
+    SDL_UnlockMutex(coverLock);
+    for (int i = 0; i < COVER_THREADS; i++) {
+        if (!coverThreads[i]) continue;
+        if (coverDone[i]) {
+            SDL_WaitThread(coverThreads[i], nullptr);
+        } else {
+            SDL_DetachThread(coverThreads[i]);
+            coversAbandoned = true;
+        }
+        coverThreads[i] = nullptr;
+    }
+    return !coversAbandoned;
 }
 
-void shutdown() {
-    stopCovers();
+bool shutdown() {
+    const bool clean = stopCovers(1000);
     for (auto &l : labels)
         if (l.second.texture) SDL_DestroyTexture(l.second.texture);
+    SDL_LockMutex(coverLock); // a detached cover thread may still write here
     for (auto &c : covers) {
         if (c.second.texture) SDL_DestroyTexture(c.second.texture);
-        if (c.second.surface) SDL_FreeSurface(c.second.surface);
+        if (c.second.surface && clean) SDL_FreeSurface(c.second.surface);
     }
     labels.clear();
     covers.clear();
+    SDL_UnlockMutex(coverLock);
     for (auto &f : fonts)
         if (f.second) TTF_CloseFont(f.second);
     if (disc) SDL_DestroyTexture(disc);
@@ -657,6 +683,7 @@ void shutdown() {
     IMG_Quit();
     TTF_Quit();
     SDL_Quit();
+    return clean;
 }
 
 bool running() { return alive; }

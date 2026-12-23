@@ -24,7 +24,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.6.2";
+const std::string APP_VERSION = "0.6.3";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
 const std::string COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
@@ -231,6 +231,28 @@ void clearCache() {
     console::removeFolder(COVERS);
     mkdir(COVERS.c_str(), 0777);
     unlink(CATALOG_CACHE.c_str());
+}
+
+// -- Quit log ------------------------------------------------------------------
+
+const std::string EXIT_LOG = HOME + "/exit.log", STUCK_LOG = HOME + "/exit-stuck.log";
+
+// Written and closed line by line, so the file shows the last step reached even if quitting never finishes.
+void exitLog(const std::string &step, bool first = false) {
+    if (FILE *f = fopen(EXIT_LOG.c_str(), first ? "w" : "a")) {
+        fprintf(f, "%s\n", step.c_str());
+        fclose(f);
+    }
+}
+
+// If the previous quit did not reach "done", keeps its log as exit-stuck.log and says where it stopped.
+void checkLastQuit() {
+    const std::vector<std::string> steps = lines(readText(EXIT_LOG));
+    if (steps.empty() || steps.back() == "done") return;
+    remove(STUCK_LOG.c_str());
+    rename(EXIT_LOG.c_str(), STUCK_LOG.c_str());
+    ui::message("WiiBeam did not close cleanly",
+                "The last time WiiBeam closed, it stopped while " + steps.back() + ".\n\nThe steps are saved in wiibeam/exit-stuck.log.");
 }
 
 // -- Helpers -------------------------------------------------------------------
@@ -642,6 +664,7 @@ int main() {
     loadSettings();
     loadAccount();
     trimCovers();
+    checkLastQuit();
     ui::setCoverSource(cachedCover);
     ui::setShutdownToggle(&shutdownWhenDone, trySaveSettings);
     if (ui::running() && baseFolder.empty()) autoPickBase(); // a lone Wii title is used without asking
@@ -659,12 +682,23 @@ int main() {
                                                    : showSettings();
         if (r.tab != ui::NoTab) tab = r.tab;
     }
-    ui::stopCovers();
+
+    // Quitting. The system waits for the screen to be handed back (ProcUIShutdown, done by SDL_Quit inside
+    // ui::shutdown), and the Wii U Menu cannot return until this process ends. So the screen goes first, and no
+    // step may wait without a time limit. Each step is logged so a stuck quit shows where on the next launch.
+    exitLog("start", true);
+    exitLog("freeing the screen");
+    const bool threadsStopped = ui::shutdown();
+    exitLog(threadsStopped ? "screen freed" : "screen freed, a cover download was left running");
+    exitLog("unmounting storage");
     console::cleanup();
-    net::cleanup();
+    if (threadsStopped) { // a cover thread left running may still be using the network
+        exitLog("stopping the network");
+        net::cleanup();
+    }
 #ifdef __WIIU__
     IMEnableAPD();
 #endif
-    ui::shutdown();
+    exitLog("done");
     return 0;
 }

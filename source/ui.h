@@ -11,7 +11,9 @@ struct SDL_Surface;
 
 namespace ui {
 void init();
-void shutdown();
+// Frees the screen and hands it back to the system (SDL_Quit, which shuts down ProcUI). Waits at most a second for
+// the cover threads. Returns false if one was still busy and had to be left running.
+bool shutdown();
 bool running();          // false once the app has to close
 void allowHome(bool on); // the HOME Menu is blocked during transfers and installs
 
@@ -71,7 +73,7 @@ void setCoverSource(std::function<std::string(const std::string &gameId)> source
 // Text as a picture, for the boot screens. Only call this from the main thread. The caller frees it.
 SDL_Surface *textImage(const std::string &s, int width);
 
-void stopCovers(); // before the network is shut down
+bool stopCovers(uint32_t limitMs = 1000); // false if a thread was left running
 
 // Run something slow on a second thread while the screen stays responsive. Exceptions come back to the caller.
 // A progress screen appears if it takes more than a moment. An empty stopLabel means it cannot be stopped.

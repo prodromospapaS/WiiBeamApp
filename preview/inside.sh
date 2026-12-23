@@ -14,5 +14,7 @@ for script in $*; do # one after another, so later ones start with the settings 
   PREVIEW_SCRIPT=/src/preview/$script ASAN_OPTIONS=detect_leaks=0 timeout 100 ./app || { echo "$script failed: $?"; exit 1; }
   echo "$script passed"
 done
-find "/tmp/run/fs:" -type f | grep -v /games/ | sort
+find "/tmp/run/fs:" -type f | grep -v /games/ | grep -v /covers/ | sort
 cat "/tmp/run/fs:/vol/external01/wiibeam/wiiu.txt"
+echo "--- exit.log"
+cat "/tmp/run/fs:/vol/external01/wiibeam/exit.log" 2>/dev/null || echo "(none)"
