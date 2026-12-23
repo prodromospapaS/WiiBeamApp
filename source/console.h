@@ -10,6 +10,7 @@ struct Title {
     std::string folder; // readable path, e.g. "storage_usb:/usr/title/00050000/10179b00"
     std::string name;
     std::string device; // "USB" or "NAND"
+    bool injected = false; // true for 00050002 injected titles (prefer official 00050000 Wii VC titles)
 };
 
 void init();

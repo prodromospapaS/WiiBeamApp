@@ -24,7 +24,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.6.11";
+const std::string APP_VERSION = "0.6.12";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
 const std::string COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
@@ -481,11 +481,19 @@ std::vector<console::Title> wiiTitles() {
     return found;
 }
 
-// Picks the base title silently when the console has exactly one usable Wii title, so the user is not asked.
+// Picks the base title silently when the console has exactly one official (non-injected) Wii VC title.
 bool autoPickBase() {
     const std::vector<console::Title> found = wiiTitles();
-    if (found.size() != 1) return false;
-    setBase(found[0]);
+    const console::Title *official = nullptr;
+    int officialCount = 0;
+    for (const auto &t : found) {
+        if (!t.injected) {
+            official = &t;
+            officialCount++;
+        }
+    }
+    if (officialCount != 1) return false;
+    setBase(*official);
     return true;
 }
 
@@ -498,8 +506,11 @@ bool chooseBase() {
         return false;
     }
     std::vector<ui::Choice> names;
-    for (auto &t : found)
-        names.push_back({t.name, t.device == "USB" ? "On USB storage" : t.device == "SD" ? "On the SD card" : "In console memory"});
+    for (auto &t : found) {
+        const std::string where = t.device == "USB" ? "USB storage" : t.device == "SD" ? "SD card" : "console memory";
+        const std::string detail = t.injected ? "Injected title (not recommended) · " + where : "Official Wii VC · " + where;
+        names.push_back({t.name, detail, -1, t.injected ? ui::Choice::Bad : ui::Choice::Good});
+    }
     const int at = ui::list("Pick an installed Wii title", names).index;
     if (at < 0) return false;
     setBase(found[at]);
@@ -516,9 +527,20 @@ uint64_t sdFree() {
 }
 
 void downloadAndInstall(const archive::Disc &d, const std::string &mode) {
-    if (!exists(baseFolder + "/code/fw.img"))
-        throw Error("The base title \"" + baseName + "\" is no longer there. Choose another one in Settings.");
     // Every question comes before the download, so backing out never throws a finished download away.
+    if (baseFolder.empty() || !exists(baseFolder + "/code/fw.img")) {
+        if (!ui::confirm("Base title needed",
+                         "Before downloading, choose a base Wii title from your console to build converted games around.",
+                         "Choose base title"))
+            return;
+        if (!chooseBase()) return;
+    } else if (baseFolder.find("/00050002/") != std::string::npos) {
+        const int pick = ui::list("Injected base title",
+                                  {{"Choose an official Wii VC title", "Recommended. Avoids Wii U Menu software errors."},
+                                   {"Continue with " + baseName, "Already injected (00050002). May fail to launch."}}).index;
+        if (pick < 0) return;
+        if (pick == 0 && !chooseBase()) return;
+    }
     if (!canInstall()) return;
     bool usb = false;
     if (!chooseTarget(d.cleanTitle, usb)) return;

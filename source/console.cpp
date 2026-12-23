@@ -128,9 +128,13 @@ std::vector<Title> wiiTitles() {
         }
         if (!exists(folder + "/code/fw.img") || !exists(folder + "/code/htk.bin")) continue;
         std::string name = xmlText(folder + "/meta/meta.xml", "shortname_en");
-        out.push_back({folder, name.empty() ? path : name, device});
+        const bool injected = path.find("/00050002/") != std::string::npos;
+        out.push_back({folder, name.empty() ? path : name, device, injected});
     }
-    std::sort(out.begin(), out.end(), [](auto &a, auto &b) { return a.name < b.name; });
+    std::sort(out.begin(), out.end(), [](auto &a, auto &b) {
+        if (a.injected != b.injected) return !a.injected; // official Wii VC titles first
+        return a.name < b.name;
+    });
     return out;
 }
 
