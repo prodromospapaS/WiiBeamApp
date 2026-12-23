@@ -1,38 +1,40 @@
 #!/usr/bin/env python3
-# Fetches the Wii U title list from napi.v10lator.de (the database NUSspli uses) and writes it to
-# content/wiiu-catalog.txt, the browse list shown on the Wii U tab. Run at build time by the Makefile.
+# Builds content/wiiu-catalog.txt, the browse list shown on the Wii U tab, at build time.
 #
-# No title keys are fetched or stored. WiiBeam regenerates each title's key from its Title ID at install
-# time (source/crypto.cpp, wiiuTitleKey), so the catalog needs only names and IDs.
+# Two public sources, joined by name + region:
+#   - napi.v10lator.de  : the Wii U title list NUSspli uses (name, Title ID, region).
+#   - gametdb.com       : box-art code, synopsis and genre per game.
+# No title keys are fetched or stored. WiiBeam regenerates each title's key from its Title ID at install time
+# (source/crypto.cpp, wiiuTitleKey), so the catalog needs only metadata.
 #
-# On any failure (no network, service down, unexpected format) it leaves the existing catalog untouched and
-# exits 0, so a build never breaks and the committed file acts as an offline fallback.
+# On any failure it leaves the existing catalog untouched and exits 0, so a build never breaks and the committed
+# file is the offline fallback. GameTDB enrichment is best-effort: if it fails, names and IDs are still written.
 #
-# Set TITLES_SRC=<path> to parse a local file instead of fetching (used by the parser's test).
+# Overrides for the parser test: TITLES_SRC=<napi C file>, GAMETDB_SRC=<wiiutdb.xml file>.
 
 import os
 import re
 import subprocess
 import sys
 import tempfile
-import time
+import zipfile
 
-URL = "https://napi.v10lator.de/db?t=c"
+NAPI_URL = "https://napi.v10lator.de/db?t=c"
+GAMETDB_URL = "https://www.gametdb.com/wiiutdb.zip?LANG=EN"
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, "..", "content", "wiiu-catalog.txt")
 
-# Title ID high 32 bits that are browsable games: retail (00050000) and demos (00050002).
+# Title ID high 32 bits that are browsable: retail/eShop games (00050000) and demos (00050002).
 GAME_HIGH = ("00050000", "00050002")
+DESC_MAX = 700
 
-# The feed is C with designated initialisers, e.g.
+# napi's feed is C with designated initialisers, leading zeros of the Title ID dropped, region an MCPRegion bitmask:
 #   {.name="Mario Kart 8",.tid=0x50000010101D00,.region=2,.key=0}
-# (leading zeros of the Title ID are dropped; region is an MCPRegion bitmask). We read the name, Title ID and
-# region; the key field is a password index WiiBeam does not need (it regenerates the key from the Title ID).
 ENTRY = re.compile(r'\.name="((?:\\.|[^"\\])*)"\s*,\s*\.tid=(0x[0-9A-Fa-f]+)\s*,\s*\.region=(\d+)')
+GAME_BLOCK = re.compile(r"<game\b.*?</game>", re.S)
 
 
 def region_of(mask):
-    # MCPRegion bitmask: 1=Japan, 2=USA, 4=Europe. Pick one for the region filter, preferring USA, then Europe.
     m = int(mask)
     if m & 2:
         return "USA"
@@ -43,49 +45,136 @@ def region_of(mask):
     return ""
 
 
+def region_letter(region):
+    return {"USA": "E", "EUR": "P", "JPN": "J"}.get(region, "")
+
+
+def norm(s):
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
 def unescape(name):
-    return name.replace('\\"', '"').replace("\\\\", "\\").replace("|", " ").strip()
+    return name.replace('\\"', '"').replace("\\\\", "\\").strip()
 
 
-def load():
+def clean_field(s):
+    # Catalog fields are pipe-delimited and one line each.
+    return re.sub(r"\s+", " ", s.replace("|", " ")).strip()
+
+
+def curl(url, out, min_bytes, marker=None):
+    # napi and GameTDB both intermittently drop connections, so force HTTP/1.1 and retry, as NUSspli's and
+    # WiiUDownloader's own build scripts do.
+    for attempt in range(1, 6):
+        try:
+            subprocess.run(
+                ["curl", "-4", "--http1.1", "--compressed", "--retry", "3", "--retry-delay", "3",
+                 "--retry-all-errors", "--max-time", "90", "-fsSL", "-A", "NUSspliBuilder/2.2", "-o", out, url],
+                check=True, capture_output=True)
+            if os.path.getsize(out) < min_bytes:
+                continue
+            if marker is not None:
+                with open(out, encoding="utf-8", errors="replace") as f:
+                    if marker not in f.read():
+                        continue
+            return True
+        except Exception:  # noqa: BLE001 - retry on any curl failure
+            pass
+    return False
+
+
+def load_napi():
     src = os.environ.get("TITLES_SRC")
     if src:
         with open(src, encoding="utf-8", errors="replace") as f:
             return f.read()
-    # napi.v10lator.de intermittently sends empty replies or broken HTTP/2, so force HTTP/1.1 and retry a few
-    # times, as NUSspli's and WiiUDownloader's own build scripts do.
     tmp = tempfile.mkstemp(suffix=".c")[1]
     try:
-        for attempt in range(1, 6):
-            try:
-                subprocess.run(
-                    ["curl", "-4", "--http1.1", "--compressed", "--retry", "3", "--retry-delay", "3",
-                     "--retry-all-errors", "--max-time", "60", "-fsS", "-A", "NUSspliBuilder/2.2", "-o", tmp, URL],
-                    check=True, capture_output=True)
-                with open(tmp, encoding="utf-8", errors="replace") as f:
-                    data = f.read()
-                if "titleEntry" in data and len(data) > 200000:
-                    return data
-            except Exception:  # noqa: BLE001 - retry on any curl failure
-                pass
-            if attempt < 5:
-                time.sleep(5)
+        if curl(NAPI_URL, tmp, 200000, marker="titleEntry"):
+            with open(tmp, encoding="utf-8", errors="replace") as f:
+                return f.read()
     finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
-    raise RuntimeError("napi.v10lator.de did not return a usable database after 5 attempts")
+        _rm(tmp)
+    raise RuntimeError("napi.v10lator.de did not return a usable database")
+
+
+def load_gametdb():
+    src = os.environ.get("GAMETDB_SRC")
+    if src:
+        with open(src, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    tmp = tempfile.mkstemp(suffix=".zip")[1]
+    try:
+        if curl(GAMETDB_URL, tmp, 100000):
+            with zipfile.ZipFile(tmp) as z:
+                name = next((n for n in z.namelist() if n.endswith(".xml")), z.namelist()[0])
+                return z.read(name).decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001 - enrichment is best-effort
+        pass
+    finally:
+        _rm(tmp)
+    return ""
+
+
+def _rm(path):
+    if path and os.path.exists(path):
+        os.remove(path)
+
+
+def index_gametdb(xml):
+    # norm(title) -> list of {letter, art, syn, genre, title}
+    index = {}
+    for block in GAME_BLOCK.finditer(xml):
+        b = block.group(0)
+        mid = re.search(r"<id>([^<]+)</id>", b)
+        if not mid:
+            continue
+        art = mid.group(1).strip()
+        letter = art[3] if len(art) >= 4 else ""
+        genre = ""
+        mg = re.search(r"<genre>([^<]*)</genre>", b)
+        if mg:
+            genre = mg.group(1).split(",")[0].strip().title()
+        locales = re.findall(r'<locale lang="([^"]+)">(.*?)</locale>', b, re.S)
+        inner = next((v for lang, v in locales if lang.upper() == "EN"), locales[0][1] if locales else "")
+        mt = re.search(r"<title>([^<]*)</title>", inner)
+        title = mt.group(1).strip() if mt else ""
+        if not title:
+            ma = re.search(r'<game name="([^"]*)"', b)
+            title = re.sub(r"\s*\([^)]*\)\s*$", "", ma.group(1)).strip() if ma else ""
+        if not title:
+            continue
+        ms = re.search(r"<synopsis>(.*?)</synopsis>", inner, re.S)
+        syn = clean_field(ms.group(1)) if ms else ""
+        index.setdefault(norm(title), []).append(
+            {"letter": letter, "art": art, "syn": syn, "genre": genre, "title": title})
+    return index
+
+
+def match(index, name, region):
+    cands = index.get(norm(name))
+    if not cands:
+        return None
+    want = region_letter(region)
+    return next((c for c in cands if c["letter"] == want), cands[0])
 
 
 def main():
     try:
-        data = load()
-    except Exception as e:  # noqa: BLE001 - any failure must be non-fatal
-        print(f"[titles] could not fetch {URL}: {e}; keeping existing catalog", file=sys.stderr)
+        napi = load_napi()
+    except Exception as e:  # noqa: BLE001
+        print(f"[titles] could not fetch napi: {e}; keeping existing catalog", file=sys.stderr)
         return 0
+
+    gametdb = load_gametdb()
+    index = index_gametdb(gametdb) if gametdb else {}
+    if not index:
+        print("[titles] GameTDB unavailable; writing names and IDs without art/synopsis", file=sys.stderr)
 
     seen = set()
     rows = []
-    for m in ENTRY.finditer(data):
+    matched = 0
+    for m in ENTRY.finditer(napi):
         tid = int(m.group(2), 16)
         if f"{tid >> 32:08x}" not in GAME_HIGH:
             continue
@@ -96,7 +185,21 @@ def main():
         if not name:
             continue
         seen.add(tid_hex)
-        rows.append((name, tid_hex, region_of(m.group(3))))
+        region = region_of(m.group(3))
+        demo = tid_hex[:8] == "00050002"
+        c = match(index, name, region)
+        if c:
+            matched += 1
+            display = c["title"]
+            genre = "Demo" if demo else c["genre"]
+            art = c["art"]
+            desc = c["syn"][:DESC_MAX]
+        else:
+            display = name
+            genre = "Demo" if demo else ""
+            art = ""
+            desc = ""
+        rows.append((clean_field(display) or tid_hex, tid_hex, region, genre, art, desc))
 
     if not rows:
         print("[titles] parsed 0 titles; keeping existing catalog", file=sys.stderr)
@@ -104,12 +207,13 @@ def main():
 
     rows.sort(key=lambda r: r[0].lower())
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:
-        f.write("# Wii U browse catalog, generated at build time by tools/build-titles.py from napi.v10lator.de.\n")
-        f.write("# No title keys: WiiBeam regenerates each key from the Title ID at install time.\n")
+        f.write("# Wii U browse catalog, generated at build time by tools/build-titles.py.\n")
+        f.write("# Sources: napi.v10lator.de (names, IDs) and gametdb.com (art, synopsis, genre). No title keys:\n")
+        f.write("# WiiBeam regenerates each key from the Title ID at install time.\n")
         f.write("# Format: TITLEID|TITLEKEY|Name|Region|Genre|ArtID|Description\n")
-        for name, tid_hex, region in rows:
-            f.write(f"{tid_hex}||{name}|{region}||\n")
-    print(f"[titles] wrote {len(rows)} titles to content/wiiu-catalog.txt")
+        for display, tid_hex, region, genre, art, desc in rows:
+            f.write(f"{tid_hex}||{display}|{region}|{genre}|{art}|{desc}\n")
+    print(f"[titles] wrote {len(rows)} titles ({matched} enriched from GameTDB) to content/wiiu-catalog.txt")
     return 0
 
 
