@@ -12,6 +12,8 @@ struct Entry {
     std::string titleId;  // 16 hex chars, uppercase
     std::string titleKey; // optional 32 hex chars (needed if cetk is not hosted on NUS)
     std::string name;     // display name
+    std::string region;   // optional region (e.g. "USA", "EUR", "JPN")
+    std::string genre;    // optional genre
 };
 
 std::vector<Entry> loadList(const std::string &path);

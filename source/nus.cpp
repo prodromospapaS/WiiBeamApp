@@ -110,13 +110,22 @@ std::vector<Entry> loadList(const std::string &path) {
         std::string s = trim(line);
         if (s.empty() || s[0] == '#') continue;
         char sep = s.find('|') != std::string::npos ? '|' : s.find('\t') != std::string::npos ? '\t' : ',';
-        size_t p1 = s.find(sep);
-        size_t p2 = p1 == std::string::npos ? std::string::npos : s.find(sep, p1 + 1);
+        std::vector<std::string> parts;
+        for (size_t at = 0;;) {
+            size_t next = s.find(sep, at);
+            if (next == std::string::npos) {
+                parts.push_back(trim(s.substr(at)));
+                break;
+            }
+            parts.push_back(trim(s.substr(at, next - at)));
+            at = next + 1;
+        }
         Entry e;
-        e.titleId = upper(trim(p1 == std::string::npos ? s : s.substr(0, p1)));
-        if (p1 != std::string::npos)
-            e.titleKey = upper(trim(p2 == std::string::npos ? s.substr(p1 + 1) : s.substr(p1 + 1, p2 - p1 - 1)));
-        if (p2 != std::string::npos) e.name = trim(s.substr(p2 + 1));
+        if (!parts.empty()) e.titleId = upper(parts[0]);
+        if (parts.size() > 1) e.titleKey = upper(parts[1]);
+        if (parts.size() > 2) e.name = parts[2];
+        if (parts.size() > 3) e.region = parts[3];
+        if (parts.size() > 4) e.genre = parts[4];
         if (!validTitleId(e.titleId)) continue;
         if (!validTitleKey(e.titleKey)) e.titleKey.clear();
         if (e.name.empty()) e.name = e.titleId;
@@ -129,8 +138,10 @@ std::vector<Entry> loadList(const std::string &path) {
 bool saveList(const std::string &path, const std::vector<Entry> &entries) {
     FILE *f = fopen(path.c_str(), "w");
     if (!f) return false;
-    fprintf(f, "# Format: TITLEID|TITLEKEY|Name  (TITLEKEY optional if cetk exists on NUS)\n");
-    for (const auto &e : entries) fprintf(f, "%s|%s|%s\n", e.titleId.c_str(), e.titleKey.c_str(), e.name.c_str());
+    fprintf(f, "# Format: TITLEID|TITLEKEY|Name|Region|Genre  (TITLEKEY, Region, Genre optional)\n");
+    for (const auto &e : entries)
+        fprintf(f, "%s|%s|%s|%s|%s\n", e.titleId.c_str(), e.titleKey.c_str(), e.name.c_str(), e.region.c_str(),
+                e.genre.c_str());
     return fclose(f) == 0;
 }
 

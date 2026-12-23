@@ -25,7 +25,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.7.0";
+const std::string APP_VERSION = "0.7.1";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
 const std::string COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
@@ -678,52 +678,71 @@ void downloadAndInstallWiiU(const nus::Entry &entry) {
 }
 
 ui::Result showWiiU() {
+    static ui::LibraryState wiiuState;
     auto entries = nus::loadList(NUS_LIST);
-    int at = 0;
     while (ui::running()) {
-        std::vector<ui::Choice> rows;
-        rows.push_back({"Add Wii U title", "Enter Title ID (and optional Title Key) for NUS download."});
-        for (const auto &e : entries) {
-            std::string detail = e.titleId + (e.titleKey.empty() ? " · Public ticket (cetk)" : " · Key saved");
-            rows.push_back({e.name, detail});
-        }
-        const ui::Result r = ui::list("", rows, at, ui::WiiUTab);
-        if (r.tab != ui::NoTab) return r;
-        if (r.index < 0) return r;
-        at = r.focus;
-        if (r.index == 0) {
-            std::string tid, key, name;
-            if (!ui::keyboard("Title ID", "16 hex characters (e.g. 0005000010101D00)", tid, 16, "Next", false, true))
-                continue;
-            for (char &c : tid)
-                if (c >= 'a' && c <= 'f') c -= 32;
-            if (!nus::validTitleId(tid)) {
-                ui::message("Invalid Title ID", "Enter exactly 16 hexadecimal characters (0-9, A-F).");
-                continue;
+        if (entries.empty()) {
+            const ui::Result r = ui::list(
+                "",
+                {{"Add Wii U title", "Enter a 16-char Title ID and optional Title Key."}},
+                0, ui::WiiUTab,
+                "No Wii U titles in wiibeam/nus.txt yet.\nFormat: TITLEID|TITLEKEY|Name|Region|Genre");
+            if (r.tab != ui::NoTab) return r;
+            if (r.index < 0) return r;
+            if (r.index == 0) {
+                std::string tid, key, name;
+                if (!ui::keyboard("Title ID", "16 hex characters (e.g. 0005000010101D00)", tid, 16, "Next", false, true))
+                    continue;
+                for (char &c : tid)
+                    if (c >= 'a' && c <= 'f') c -= 32;
+                if (!nus::validTitleId(tid)) {
+                    ui::message("Invalid Title ID", "Enter exactly 16 hexadecimal characters (0-9, A-F).");
+                    continue;
+                }
+                if (!ui::keyboard("Title Key (optional)", "32 hex chars if NUS has no public ticket", key, 32, "Next", false,
+                                  true))
+                    continue;
+                for (char &c : key)
+                    if (c >= 'a' && c <= 'f') c -= 32;
+                if (!nus::validTitleKey(key)) {
+                    ui::message("Invalid Title Key", "Leave blank or enter exactly 32 hexadecimal characters (0-9, A-F).");
+                    continue;
+                }
+                ui::keyboard("Display name (optional)", "Shown in the Wii U library grid", name, 48, "Save", false, true);
+                if (name.empty()) name = tid;
+                entries.push_back({tid, key, name, "", ""});
+                nus::saveList(NUS_LIST, entries);
             }
-            if (!ui::keyboard("Title Key (optional)", "32 hex chars if NUS has no public ticket", key, 32, "Next", false, true))
-                continue;
-            for (char &c : key)
-                if (c >= 'a' && c <= 'f') c -= 32;
-            if (!nus::validTitleKey(key)) {
-                ui::message("Invalid Title Key", "Leave blank or enter exactly 32 hexadecimal characters (0-9, A-F).");
-                continue;
-            }
-            ui::keyboard("Display name (optional)", "Shown in the Wii U list", name, 48, "Save", false, true);
-            if (name.empty()) name = tid;
-            entries.push_back({tid, key, name});
-            nus::saveList(NUS_LIST, entries);
             continue;
         }
-        const size_t idx = (size_t) (r.index - 1);
-        if (idx >= entries.size()) continue;
-        const nus::Entry selected = entries[idx];
-        const int pick = ui::list(selected.name, {{"Download and install", "Downloads from NUS to USB or Console memory."},
-                                                  {"Remove from list", "Does not uninstall from the console."}}).index;
-        if (pick == 0) attempt(selected.name, [&] { downloadAndInstallWiiU(selected); });
-        else if (pick == 1) {
-            entries.erase(entries.begin() + (ptrdiff_t) idx);
-            nus::saveList(NUS_LIST, entries);
+        std::vector<ui::Game> games;
+        for (const auto &e : entries) games.push_back({e.titleId, e.titleId, e.name, e.genre, "NUS", 0, e.region});
+        wiiuState.hideInstalled = library.hideInstalled;
+        const ui::Result r = ui::library(games, wiiuState, ui::WiiUTab, "No Wii U games found.");
+        if (r.tab != ui::NoTab) return r;
+        if (r.index < 0) return r;
+        if ((size_t) r.index >= entries.size()) continue;
+        const nus::Entry selected = entries[r.index];
+        uint64_t sdFreeNow = sdFree();
+        while (ui::running()) {
+            ui::Game g{selected.titleId, selected.titleId, selected.name, selected.genre, "NUS", 0, selected.region};
+            const std::string detail = selected.titleKey.empty()
+                                           ? "Downloads directly from Nintendo's CDN (public ticket)."
+                                           : "Downloads directly from Nintendo's CDN using your saved title key.";
+            const ui::GamePageResult gp = ui::gamePage(g, {}, 0, wiiuState.favorites.count(selected.titleId),
+                                                       wiiuState.installed.count(selected.titleId), sdFreeNow, "", detail,
+                                                       true, "");
+            if (gp.favoriteToggled) {
+                if (wiiuState.favorites.count(selected.titleId)) wiiuState.favorites.erase(selected.titleId);
+                else wiiuState.favorites.insert(selected.titleId);
+                continue;
+            }
+            if (gp.mode >= 0) {
+                if (attempt(selected.name, [&] { downloadAndInstallWiiU(selected); }))
+                    wiiuState.installed.insert(selected.titleId);
+                sdFreeNow = sdFree();
+            }
+            break;
         }
     }
     return {};

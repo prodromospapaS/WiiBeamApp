@@ -1088,10 +1088,12 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
             iy = gRect.y + gRect.h + 12;
         }
 
-        // Selector rows reserve height at the bottom of the card (one for Controller, plus Version when online)
+        // Selector rows reserve height at the bottom of the card (Controller when modes are present, plus Version when online)
         const bool versionRow = remote && !variant.empty();
+        const bool modeRow = !modes.empty();
+        const int selCount = (versionRow ? 1 : 0) + (modeRow ? 1 : 0);
         const int selRowH = 50, selGap = 10;
-        const int bottomControlsH = 74 + (versionRow ? 2 : 1) * (selRowH + selGap) + 18;
+        const int bottomControlsH = 74 + selCount * (selRowH + selGap) + (selCount ? 18 : 8);
         const int synBottom = mainCard.y + mainCard.h - bottomControlsH;
 
         // Scrollable synopsis region with subtle vertical scrollbar
@@ -1126,8 +1128,10 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
 
         // Subtle divider above selector controls
         int cy = synBottom + 8;
-        fill({mainCard.x + 30, cy, mainCard.w - 60, 2}, RAISED);
-        cy += 14;
+        if (selCount > 0) {
+            fill({mainCard.x + 30, cy, mainCard.w - 60, 2}, RAISED);
+            cy += 14;
+        }
 
         // Compact dropdown-style selector helper
         auto selectorRow = [&](int id, const std::string &lbl, const std::string &val, SDL_Color valColor) -> bool {
@@ -1143,7 +1147,7 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         };
 
         bool variantHit = versionRow && selectorRow(96, "Version", variant, ACCENT);
-        bool modeHit = selectorRow(97, "Controller", modes.empty() ? "Default" : shortMode(modes[mode]), TEXT);
+        bool modeHit = modeRow && selectorRow(97, "Controller", shortMode(modes[mode]), TEXT);
 
         // Bottom primary action bar
         SDL_Rect favBtn{mainCard.x + 30, mainCard.y + mainCard.h - 74, 210, 56};
