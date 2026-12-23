@@ -14,6 +14,8 @@ struct Entry {
     std::string name;     // display name
     std::string region;   // optional region (e.g. "USA", "EUR", "JPN")
     std::string genre;    // optional genre
+    std::string art;      // optional GameTDB id (6 chars, e.g. "AMKE01") for box art
+    std::string desc;     // optional description shown on the game page
 };
 
 std::vector<Entry> loadList(const std::string &path);

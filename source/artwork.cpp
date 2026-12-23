@@ -102,9 +102,9 @@ std::string tga(const Picture &p, int bits) {
 }
 } // namespace
 
-namespace artwork {
-std::string fetchCover(const std::string &id, const std::function<bool()> &proceed) {
-    if (id.size() != 6) return "";
+namespace {
+// The languages to try for a GameTDB cover, most likely first, from the id's region letter.
+std::vector<std::string> coverLanguages(const std::string &id) {
     std::string own = "EN";
     switch (id[3]) {
         case 'E': case 'N': own = "US"; break;
@@ -122,11 +122,26 @@ std::string fetchCover(const std::string &id, const std::function<bool()> &proce
     std::vector<std::string> languages{own};
     for (const char *l : {"EN", "US", "JA"})
         if (l != own) languages.push_back(l);
-    for (auto &l : languages) {
-        std::string png = net::fetch("https://art.gametdb.com/wii/cover/" + l + "/" + id + ".png", proceed);
+    return languages;
+}
+
+std::string fetchCoverFrom(const std::string &console, const std::string &id, const std::function<bool()> &proceed) {
+    if (id.size() != 6) return "";
+    for (auto &l : coverLanguages(id)) {
+        std::string png = net::fetch("https://art.gametdb.com/" + console + "/cover/" + l + "/" + id + ".png", proceed);
         if (png.rfind("\x89PNG", 0) == 0) return png;
     }
     return "";
+}
+} // namespace
+
+namespace artwork {
+std::string fetchCover(const std::string &id, const std::function<bool()> &proceed) {
+    return fetchCoverFrom("wii", id, proceed);
+}
+
+std::string fetchCoverWiiU(const std::string &id, const std::function<bool()> &proceed) {
+    return fetchCoverFrom("wiiu", id, proceed);
 }
 
 Pictures fetch(const std::string &id, const std::function<bool()> &proceed) {

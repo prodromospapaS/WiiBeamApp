@@ -865,6 +865,7 @@ static std::string regionName(const std::string &id) {
 }
 
 static std::string gameRegion(const Game &g) { return g.region.empty() ? regionName(g.id) : g.region; }
+static const std::string &coverKey(const Game &g) { return g.cover.empty() ? g.id : g.cover; }
 
 Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, const std::string &emptyText) {
     const int columns = 6, coverW = 160, coverH = 224, cellW = 196, cellH = 290, left = (W - columns * cellW) / 2;
@@ -903,7 +904,7 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
                         cover = grow(cover, 7);
                         fill(grow(cover, 6), ACCENT, 12);
                     }
-                    drawCover(g.id, g.title, cover);
+                    drawCover(coverKey(g), g.title, cover);
                     middle(g.title, cover.x + cover.w / 2, top + n / columns * cellH + coverH + 32, SMALL, on ? TEXT : DIM, Center,
                            cellW - 12);
                 }
@@ -1034,7 +1035,7 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         fill(card, PANEL, 20);
         SDL_Rect coverRect{card.x + (card.w - 252) / 2, card.y + 22, 252, 353};
         fill(grow(coverRect, 4), RAISED, 12);
-        drawCover(game.id, game.title, coverRect, LARGE);
+        drawCover(coverKey(game), game.title, coverRect, LARGE);
 
         int py = coverRect.y + coverRect.h + 18;
         int rowX = card.x + 16, maxRowW = card.w - 32;

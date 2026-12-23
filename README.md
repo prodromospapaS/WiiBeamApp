@@ -2,8 +2,8 @@
 
 # WiiBeam for Wii U
 
-Turns Wii discs into channels on the Wii U Menu, from your own dumps on the SD card or downloaded from Archive.org's
-Redump collections. The console does everything itself: no server, no PC and no pairing.
+Downloads Wii games from Archive.org's Redump collections and Wii U titles from Nintendo's servers, and installs them
+to the Wii U Menu. The console does everything itself: no server, no PC and no pairing.
 
 > Looking for the version that converts on Home Assistant? It is now
 > [WiiBeamAppHAOS](https://github.com/prodromospapaS/WiiBeamAppHAOS).
@@ -13,20 +13,21 @@ Redump collections. The console does everything itself: no server, no PC and no 
 ## What you need
 
 - A Wii U with [Aroma](https://wiiu.hacks.guide/) and its signature patches
-- An SD card with room for the dump and the converted game, so up to twice the size of the game (more when
-  downloading, which also needs room for the archive while it unpacks)
-- Dumps of Wii discs you own, or an internet connection to download them from Archive.org
-- One Wii title from your own Wii U to use as the base, such as a Wii game you bought in the eShop
+- An internet connection: games are downloaded, never read from local dumps
+- An SD card with room for the download and the converted game (more while an archive unpacks)
+- For Wii games, a base Wii title — installed, downloaded from Nintendo, or dumped to `wiibeam/base`
 
-WiiBeam does not include games, base titles or console keys. Downloads come from Archive.org's public Redump
-collections using your own connection, and your own account when a collection asks for one.
+WiiBeam does not include games, base titles or console keys. Wii downloads come from Archive.org's public Redump
+collections using your own connection (and your own account when a collection asks for one); Wii U titles come from
+Nintendo's own servers using title keys you provide for titles you own.
 
 ## Use
 
 1. Copy the `wiibeam` folder with `wiibeam.wuhb` to `wiiu/apps/` on the SD card.
-2. Copy your dumps to `wiibeam/games` on the SD card. Dumps in `wbfs`, where USB loaders keep them, are found too.
-3. Open **WiiBeam** and pick the installed Wii title to build games around. It is only read, never changed.
-4. Pick a game, choose how the GamePad should work, and press **Convert and install**.
+2. Open **WiiBeam**. For Wii games, choose a base Wii title to build around (**Settings → Base title**); it is only
+   read, never changed.
+3. On the **Wii** tab (Archive.org) or the **Wii U** tab (Nintendo's servers), pick a game, choose its options, and
+   install.
 
 You choose where to install before the conversion starts, so you can leave the console alone after that. Keep the app
 open: the HOME Menu is blocked while it works. If installing fails, the converted game stays on the **Ready** page.

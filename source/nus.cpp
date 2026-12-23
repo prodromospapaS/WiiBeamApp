@@ -290,6 +290,8 @@ std::vector<Entry> loadList(const std::string &path) {
         if (parts.size() > 2) e.name = parts[2];
         if (parts.size() > 3) e.region = parts[3];
         if (parts.size() > 4) e.genre = parts[4];
+        if (parts.size() > 5) e.art = upper(parts[5]);
+        if (parts.size() > 6) e.desc = parts[6];
         if (!validTitleId(e.titleId)) continue;
         if (!validTitleKey(e.titleKey)) e.titleKey.clear();
         if (e.name.empty()) e.name = e.titleId;
@@ -302,10 +304,10 @@ std::vector<Entry> loadList(const std::string &path) {
 bool saveList(const std::string &path, const std::vector<Entry> &entries) {
     FILE *f = fopen(path.c_str(), "w");
     if (!f) return false;
-    fprintf(f, "# Format: TITLEID|TITLEKEY|Name|Region|Genre  (TITLEKEY, Region, Genre optional)\n");
+    fprintf(f, "# Format: TITLEID|TITLEKEY|Name|Region|Genre|ArtID|Description  (all but TITLEID optional)\n");
     for (const auto &e : entries)
-        fprintf(f, "%s|%s|%s|%s|%s\n", e.titleId.c_str(), e.titleKey.c_str(), e.name.c_str(), e.region.c_str(),
-                e.genre.c_str());
+        fprintf(f, "%s|%s|%s|%s|%s|%s|%s\n", e.titleId.c_str(), e.titleKey.c_str(), e.name.c_str(), e.region.c_str(),
+                e.genre.c_str(), e.art.c_str(), e.desc.c_str());
     return fclose(f) == 0;
 }
 

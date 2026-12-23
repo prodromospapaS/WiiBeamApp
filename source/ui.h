@@ -46,6 +46,7 @@ struct Game {
     std::string key, id, title, genre, format;
     uint64_t size = 0;
     std::string region; // set for online games; local games derive it from the id
+    std::string cover;  // optional cover-art key; defaults to id (used for Wii U "wiiu-<GameTDB id>" box art)
 };
 struct LibraryState { // remembered between visits
     std::string search, genre, region, focusKey;

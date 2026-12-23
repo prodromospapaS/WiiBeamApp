@@ -25,7 +25,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.7.2";
+const std::string APP_VERSION = "0.7.3";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
 const std::string COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
@@ -197,7 +197,7 @@ std::string cachedCover(const std::string &id) {
     const std::string path = COVERS + "/" + id + ".png";
     std::string png = readText(path);
     if (png.empty()) {
-        png = artwork::fetchCover(id, online);
+        png = id.rfind("wiiu-", 0) == 0 ? artwork::fetchCoverWiiU(id.substr(5), online) : artwork::fetchCover(id, online);
         if (!png.empty()) writeText(path, png);
     }
     return png;
@@ -737,7 +737,7 @@ ui::Result showWiiU() {
                 "",
                 {{"Add Wii U title", "Enter a 16-char Title ID and optional Title Key."}},
                 0, ui::WiiUTab,
-                "No Wii U titles in wiibeam/nus.txt yet.\nFormat: TITLEID|TITLEKEY|Name|Region|Genre");
+                "No Wii U titles in wiibeam/nus.txt yet.\nFormat: TITLEID|TITLEKEY|Name|Region|Genre|ArtID|Description");
             if (r.tab != ui::NoTab) return r;
             if (r.index < 0) return r;
             if (r.index == 0) {
@@ -759,15 +759,25 @@ ui::Result showWiiU() {
                     ui::message("Invalid Title Key", "Leave blank or enter exactly 32 hexadecimal characters (0-9, A-F).");
                     continue;
                 }
-                ui::keyboard("Display name (optional)", "Shown in the Wii U library grid", name, 48, "Save", false, true);
+                if (!ui::keyboard("Display name (optional)", "Shown in the Wii U library grid", name, 48, "Next", false, true))
+                    continue;
                 if (name.empty()) name = tid;
-                entries.push_back({tid, key, name, "", ""});
+                std::string art;
+                ui::keyboard("Cover art code (optional)", "GameTDB 6-char ID for box art, e.g. AMKE01", art, 6, "Save", false,
+                             true);
+                for (char &c : art)
+                    if (c >= 'a' && c <= 'z') c -= 32;
+                entries.push_back({tid, key, name, "", "", art, ""});
                 nus::saveList(NUS_LIST, entries);
             }
             continue;
         }
         std::vector<ui::Game> games;
-        for (const auto &e : entries) games.push_back({e.titleId, e.titleId, e.name, e.genre, "NUS", 0, e.region});
+        for (const auto &e : entries) {
+            ui::Game g{e.titleId, e.titleId, e.name, e.genre, "NUS", 0, e.region};
+            if (!e.art.empty()) g.cover = "wiiu-" + e.art;
+            games.push_back(g);
+        }
         wiiuState.hideInstalled = library.hideInstalled;
         const ui::Result r = ui::library(games, wiiuState, ui::WiiUTab, "No Wii U games found.");
         if (r.tab != ui::NoTab) return r;
@@ -777,9 +787,10 @@ ui::Result showWiiU() {
         uint64_t sdFreeNow = sdFree();
         while (ui::running()) {
             ui::Game g{selected.titleId, selected.titleId, selected.name, selected.genre, "NUS", 0, selected.region};
-            const std::string detail = selected.titleKey.empty()
-                                           ? "Downloads directly from Nintendo's CDN (public ticket)."
-                                           : "Downloads directly from Nintendo's CDN using your saved title key.";
+            if (!selected.art.empty()) g.cover = "wiiu-" + selected.art;
+            const std::string detail = !selected.desc.empty()  ? selected.desc
+                                       : selected.titleKey.empty() ? "Downloads directly from Nintendo's CDN (public ticket)."
+                                                                   : "Downloads directly from Nintendo's CDN using your saved title key.";
             const ui::GamePageResult gp = ui::gamePage(g, {}, 0, wiiuState.favorites.count(selected.titleId),
                                                        wiiuState.installed.count(selected.titleId), sdFreeNow, "", detail,
                                                        true, "");
