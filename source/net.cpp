@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -119,6 +120,7 @@ bool looksLikeLoginPage(CURL *c) {
     return type && strstr(type, "text/html");
 }
 
+#ifndef __WIIU__
 struct Download {
     std::string url;
     int fd = -1;
@@ -166,10 +168,11 @@ struct Download {
 
     void write(int64_t offset, const char *data, size_t n) {
         std::lock_guard guard(fileLock);
-        if (lseek(fd, (off_t) offset, SEEK_SET) < 0) throw Error("The SD card could not be written.");
+        if (lseek(fd, (off_t) offset, SEEK_SET) < 0)
+            throw Error(std::string("The SD card could not be written (") + strerror(errno) + ").");
         for (size_t at = 0; at < n;) {
             ssize_t w = ::write(fd, data + at, n - at);
-            if (w <= 0) throw Error("The SD card is full or cannot be written.");
+            if (w <= 0) throw Error(std::string("The SD card is full or cannot be written (") + strerror(errno) + ").");
             at += (size_t) w;
         }
     }
@@ -310,11 +313,13 @@ bool downloadParallel(const std::string &url, const std::string &partPath, uint6
     for (auto &s : d.segments) d.done -= (uint64_t) std::max<int64_t>(0, s[1] - s[0] + 1);
 
     d.fd = open(partPath.c_str(), O_RDWR | O_CREAT, 0666);
-    if (d.fd < 0) throw Error("The SD card could not be written.");
+    if (d.fd < 0) throw Error(std::string("The SD card could not be written (") + strerror(errno) + ").");
     if (!havePart) { // preallocate so a short card fails now, not halfway through
         if (lseek(d.fd, (off_t) size - 1, SEEK_SET) < 0 || ::write(d.fd, "", 1) != 1) {
+            const int err = errno;
             close(d.fd);
-            throw Error("There is not enough free space on the SD card for this game.");
+            remove(partPath.c_str());
+            throw Error(std::string("The SD card could not prepare the download file (") + strerror(err) + ").");
         }
     }
 
@@ -341,6 +346,7 @@ bool downloadParallel(const std::string &url, const std::string &partPath, uint6
     remove(d.rangesPath.c_str());
     return true;
 }
+#endif
 
 struct SingleWrite {
     int fd;
@@ -349,6 +355,7 @@ struct SingleWrite {
     const std::function<bool()> *proceed;
     double lastReport;
     bool bad = false;
+    int err = 0;
     bool html = false;
 };
 
@@ -359,6 +366,7 @@ size_t toFileSingle(char *p, size_t, size_t n, void *self) {
         ssize_t w = ::write(s->fd, p + at, n - at);
         if (w <= 0) {
             s->bad = true;
+            s->err = errno;
             return 0;
         }
         at += (size_t) w;
@@ -380,7 +388,7 @@ bool downloadSingle(const std::string &url, const std::string &partPath, uint64_
     if (size && resume > size) resume = 0, remove(partPath.c_str());
 
     int fd = open(partPath.c_str(), O_WRONLY | O_CREAT | (resume ? 0 : O_TRUNC), 0666);
-    if (fd < 0) throw Error("The SD card could not be written.");
+    if (fd < 0) throw Error(std::string("The SD card could not be written (") + strerror(errno) + ").");
     if (resume) lseek(fd, 0, SEEK_END);
 
     CURL *c = curl_easy_init();
@@ -393,7 +401,7 @@ bool downloadSingle(const std::string &url, const std::string &partPath, uint64_
     if (hdrs) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs.get());
     curl_easy_setopt(c, CURLOPT_URL, url.c_str());
     if (resume) curl_easy_setopt(c, CURLOPT_RESUME_FROM_LARGE, (curl_off_t) resume);
-    SingleWrite s{fd, resume, size, &progress, &proceed, 0, false, false};
+    SingleWrite s{fd, resume, size, &progress, &proceed, 0, false, 0, false};
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &s);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +toFileSingle);
     CURLcode e = curl_easy_perform(c);
@@ -406,9 +414,10 @@ bool downloadSingle(const std::string &url, const std::string &partPath, uint64_
     if (status == 401 || status == 403 || html)
         throw net::AuthError("This game needs you to sign in to Archive.org. Add your account in Settings.");
     if (!proceed()) throw Stopped{};
-    if (s.bad) throw Error("The SD card is full or cannot be written.");
+    if (s.bad) throw Error(std::string("The SD card is full or cannot be written (") + strerror(s.err) + ").");
     if (e != CURLE_OK && e != CURLE_WRITE_ERROR) throw Error(std::string("The download failed: ") + curl_easy_strerror(e));
     if (status != 200 && status != 206) throw Error("The download failed (" + std::to_string(status) + ").");
+    remove((partPath + ".ranges").c_str());
     progress(s.done, size ? size : s.done);
     return true;
 }
@@ -493,8 +502,14 @@ void download(const std::string &url, const std::string &destPath, uint64_t size
               const std::function<void(uint64_t, uint64_t)> &progress, const std::function<bool()> &proceed, int connections) {
     const std::string partPath = destPath + ".part";
     bool done = false;
+#ifndef __WIIU__
+    // On the Wii U, FAT32/FSA refuses seeks past EOF, so parallel preallocation and out-of-order writes fail.
     if (size >= PARALLEL_MIN_SIZE && connections > 1)
         done = downloadParallel(url, partPath, size, connections, headers, progress, proceed);
+#else
+    (void) connections;
+    (void) PARALLEL_MIN_SIZE;
+#endif
     if (!done) downloadSingle(url, partPath, size, headers, progress, proceed);
     if (rename(partPath.c_str(), destPath.c_str()) != 0) {
         remove(destPath.c_str());
