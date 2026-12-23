@@ -1,3 +1,4 @@
+#include "archive.h"
 #include "artwork.h"
 #include "console.h"
 #include "convert.h"
@@ -25,6 +26,7 @@ namespace {
 const std::string APP_VERSION = "0.6.0";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
 const std::string GAMES = HOME + "/games", COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
+const std::string DOWNLOADS = HOME + "/downloads";
 
 std::string baseFolder, baseName;
 bool shutdownWhenDone = false;
@@ -32,6 +34,8 @@ int defaultTarget = 0; // 0 = ask, 1 = USB, 2 = console memory
 std::string defaultMode;
 ui::LibraryState library;
 std::map<std::string, std::string> titles, genres; // by game ID
+archive::Account account;
+archive::Catalog catalog{HOME};
 
 // -- Helpers -------------------------------------------------------------------
 
@@ -125,6 +129,30 @@ void loadSettings() {
         else if (k == "genre") library.genre = v;
         else if (k == "favorites") library.favorites = set();
         else if (k == "installed") library.installed = set();
+    }
+}
+
+void saveAccount() {
+    const std::string text = "enabled=" + std::string(account.enabled ? "1" : "0") +
+                             "\nhide_non_retail=" + (account.hideNonRetail ? "1" : "0") + "\nscreenname=" + account.screenname +
+                             "\nlogged_in_user=" + account.loggedInUser + "\nlogged_in_sig=" + account.loggedInSig +
+                             "\ns3_access=" + account.s3Access + "\ns3_secret=" + account.s3Secret + "\n";
+    writeText(HOME + "/archive.txt", text);
+}
+
+void loadAccount() {
+    account = archive::Account{};
+    for (auto &line : lines(readText(HOME + "/archive.txt"))) {
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string k = line.substr(0, eq), v = line.substr(eq + 1);
+        if (k == "enabled") account.enabled = v == "1";
+        else if (k == "hide_non_retail") account.hideNonRetail = v == "1";
+        else if (k == "screenname") account.screenname = v;
+        else if (k == "logged_in_user") account.loggedInUser = v;
+        else if (k == "logged_in_sig") account.loggedInSig = v;
+        else if (k == "s3_access") account.s3Access = v;
+        else if (k == "s3_secret") account.s3Secret = v;
     }
 }
 
@@ -510,6 +538,122 @@ ui::Result showLibrary() {
     return {};
 }
 
+void downloadAndInstall(const archive::Disc &d, const std::string &mode) {
+    if (!exists(baseFolder + "/code/fw.img"))
+        throw Error("The base title \"" + baseName + "\" is no longer there. Choose another one in Settings.");
+    if (!canInstall()) return;
+    const uint64_t free = console::freeSpace(SD);
+    if (d.size && free < d.size * 2 + 64 * 1024 * 1024)
+        throw Error("The SD card needs about " + sizeText(d.size * 2) + " of free space to download and convert this game, but only " +
+                    sizeText(free) + " is free.");
+    if (d.size >= 4ull * 1024 * 1024 * 1024 &&
+        !ui::confirm("Large game", "This download is over 4 GB. A single file that big needs an SD card formatted as exFAT; a FAT32 "
+                                   "card cannot hold it.", "Continue"))
+        return;
+
+    ui::allowHome(false);
+    std::string image;
+    ui::work("Downloading", [&] {
+        image = archive::fetchGame(d, account, DOWNLOADS,
+                                   [&](const std::string &label, uint64_t done, uint64_t total) {
+                                       std::string text = d.cleanTitle + "\n" + label;
+                                       if (total) text += "  (" + sizeText(done) + " of " + sizeText(total) + ")";
+                                       ui::report(text, done, total, -1);
+                                   },
+                                   [] { return !ui::cancelled(); });
+    }, "Stop", d.gameId);
+
+    ui::Game game{image, d.gameId, d.cleanTitle, d.genre, fileExtension(image), 0, d.region};
+    try {
+        convertAndInstall(game, mode);
+    } catch (...) {
+        remove(image.c_str());
+        throw;
+    }
+    remove(image.c_str());
+}
+
+ui::Result showOnline() {
+    static ui::LibraryState onlineState;
+    if (!catalog.loaded()) {
+        if (!attempt("Online", [&] {
+                ui::work("Online", [&] { catalog.load(account.hideNonRetail, [] { return !ui::cancelled(); }); }, "Stop");
+            }))
+            return ui::list("", {}, 0, ui::OnlineTab,
+                            "The online catalog could not be loaded.\nCheck the internet connection, then switch pages with L or R "
+                            "to try again.");
+    }
+    std::vector<ui::Game> games;
+    for (const auto &d : catalog.primary()) games.push_back({d.key, d.gameId, d.cleanTitle, d.genre, "", d.size, d.region});
+
+    std::vector<std::string> modeNames;
+    int mode = 0;
+    for (auto &m : MODES) {
+        if (defaultMode == m.key) mode = (int) modeNames.size();
+        modeNames.push_back(m.label);
+    }
+    while (ui::running()) {
+        const ui::Result r = ui::library(games, onlineState, ui::OnlineTab, "No games found.");
+        if (r.tab != ui::NoTab) return r;
+        if (r.index < 0) return r;
+        std::vector<archive::Disc> variants = catalog.variants(games[r.index].key);
+        if (variants.empty()) continue;
+        int chosen = 0;
+        while (ui::running()) {
+            const archive::Disc &d = variants[chosen];
+            ui::Game g{d.key, d.gameId, d.cleanTitle, d.genre, "", d.size, d.region};
+            const std::string variantLabel = variants.size() > 1 ? d.variantLabel(chosen == 0) : "";
+            const ui::GamePageResult gp = ui::gamePage(g, modeNames, mode, false, library.installed.count(d.gameId),
+                                                       console::freeSpace(SD), "", "", true, variantLabel);
+            if (gp.variantPickerRequested) {
+                std::vector<ui::Choice> choices;
+                for (size_t i = 0; i < variants.size(); i++) choices.push_back({variants[i].variantLabel(i == 0)});
+                const int pick = ui::list("Version", choices, chosen).index;
+                if (pick >= 0) chosen = pick;
+                continue;
+            }
+            if (gp.modePickerRequested) {
+                std::vector<ui::Choice> choices;
+                for (auto &m : modeNames) choices.push_back({m});
+                const int pick = ui::list("Controller mode", choices, mode).index;
+                if (pick >= 0) {
+                    defaultMode = MODES[mode = pick].key;
+                    trySaveSettings();
+                }
+                continue;
+            }
+            if (gp.mode >= 0) attempt(d.cleanTitle, [&] { downloadAndInstall(variants[chosen], MODES[gp.mode].key); });
+            break;
+        }
+    }
+    return {};
+}
+
+void accountSettings() {
+    if (account.signedIn()) {
+        const int pick = ui::list("Archive.org", {{"Signed in as " + account.screenname}, {"Sign out"}}).index;
+        if (pick == 1) {
+            const bool hnr = account.hideNonRetail;
+            account = archive::Account{};
+            account.hideNonRetail = hnr;
+            saveAccount();
+            ui::message("Archive.org", "Signed out.");
+        }
+        return;
+    }
+    if (!ui::confirm("Archive.org sign-in",
+                     "Most games download without an account. Sign in only if a collection needs it. Your email and password are "
+                     "sent to Archive.org, and the session is saved on this SD card.",
+                     "Sign in"))
+        return;
+    std::string email, password;
+    if (!ui::keyboard("Email", "Your Archive.org email address.", email, 100, "Next", false, true)) return;
+    if (!ui::keyboard("Password", "Your Archive.org password.", password, 100, "Sign in", true, true)) return;
+    if (!attempt("Archive.org", [&] { ui::work("Archive.org", [&] { archive::login(account, email, password); }, ""); })) return;
+    saveAccount();
+    ui::message("Archive.org", "Signed in as " + account.screenname + ".");
+}
+
 ui::Result showReady() {
     int at = 0;
     while (ui::running()) {
@@ -549,6 +693,9 @@ ui::Result showSettings() {
                                        {"Hide installed games", library.hideInstalled ? "On" : "Off"},
                                        {"Turn off when done", shutdownWhenDone ? "On. Shuts down the Wii U after installing."
                                                                                : "Off. Stays on after installing."},
+                                       {"Archive.org account", account.signedIn() ? "Signed in as " + account.screenname
+                                                                                   : "Not signed in. Most games need no account."},
+                                       {"Hide demos & prototypes", account.hideNonRetail ? "On" : "Off"},
                                        {"Version", APP_VERSION}},
                                       at, ui::SettingsTab);
         at = r.focus;
@@ -558,6 +705,13 @@ ui::Result showSettings() {
         if (r.index == 2) library.hideInstalled = !library.hideInstalled;
         if (r.index == 3) shutdownWhenDone = !shutdownWhenDone;
         if (r.index >= 1 && r.index <= 3) trySaveSettings();
+        if (r.index == 4) accountSettings();
+        if (r.index == 5) {
+            account.hideNonRetail = !account.hideNonRetail;
+            saveAccount();
+            if (catalog.loaded())
+                attempt("Online", [&] { ui::work("Online", [&] { catalog.load(account.hideNonRetail, [] { return !ui::cancelled(); }); }); });
+        }
     }
     return {};
 }
@@ -576,8 +730,9 @@ int main() {
 #endif
     net::init();
     console::init();
-    for (auto &folder : {HOME, GAMES, COVERS}) mkdir(folder.c_str(), 0777);
+    for (auto &folder : {HOME, GAMES, COVERS, DOWNLOADS}) mkdir(folder.c_str(), 0777);
     loadSettings();
+    loadAccount();
     ui::setCoverSource(cachedCover);
     ui::setShutdownToggle(&shutdownWhenDone, trySaveSettings);
     while (ui::running() && baseFolder.empty()) {
@@ -589,7 +744,10 @@ int main() {
         if (ui::running()) chooseBase();
     }
     for (int tab = ui::LibraryTab; ui::running();) {
-        const ui::Result r = tab == ui::LibraryTab ? showLibrary() : tab == ui::ReadyTab ? showReady() : showSettings();
+        const ui::Result r = tab == ui::LibraryTab  ? showLibrary()
+                             : tab == ui::OnlineTab  ? showOnline()
+                             : tab == ui::ReadyTab   ? showReady()
+                                                     : showSettings();
         if (r.tab != ui::NoTab) tab = r.tab;
     }
     ui::stopCovers();

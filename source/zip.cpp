@@ -1,0 +1,244 @@
+#include "zip.h"
+#include "disc.h"
+#include "pool.h"
+#include <cctype>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
+#include <string>
+#include <unistd.h>
+#include <vector>
+#include <zlib.h>
+
+namespace {
+constexpr size_t CHUNK = 256 * 1024;
+
+uint16_t u16(const uint8_t *p) { return (uint16_t) (p[0] | p[1] << 8); }
+uint32_t u32(const uint8_t *p) { return (uint32_t) p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24; }
+uint64_t u64(const uint8_t *p) { return (uint64_t) u32(p) | (uint64_t) u32(p + 4) << 32; }
+
+void readAt(int fd, int64_t offset, void *out, size_t size) {
+    if (lseek(fd, (off_t) offset, SEEK_SET) < 0) throw Error("The downloaded archive could not be read.");
+    auto *to = static_cast<uint8_t *>(out);
+    for (size_t at = 0; at < size;) {
+        ssize_t n = read(fd, to + at, size - at);
+        if (n <= 0) throw Error("The downloaded archive is incomplete.");
+        at += (size_t) n;
+    }
+}
+
+std::string extensionOf(const std::string &name) {
+    const size_t dot = name.rfind('.');
+    if (dot == std::string::npos) return "";
+    std::string e = name.substr(dot);
+    for (char &c : e) c = (char) tolower(c);
+    return e;
+}
+
+struct Member {
+    std::string name;
+    uint16_t method = 0;
+    uint64_t compressed = 0, uncompressed = 0, localHeader = 0;
+    bool found = false;
+};
+
+// Reads the central directory and returns the first entry that is a disc image.
+Member findMember(int fd, int64_t fileSize) {
+    const int64_t tailWanted = fileSize < 65557 ? fileSize : 65557;
+    std::vector<uint8_t> tail(tailWanted);
+    readAt(fd, fileSize - tailWanted, tail.data(), tail.size());
+
+    int64_t eocd = -1;
+    for (int64_t i = (int64_t) tail.size() - 22; i >= 0; i--)
+        if (u32(&tail[i]) == 0x06054b50) {
+            eocd = i;
+            break;
+        }
+    if (eocd < 0) throw Error("The download is not a valid zip archive.");
+
+    uint64_t entries = u16(&tail[eocd + 10]);
+    uint64_t cdSize = u32(&tail[eocd + 12]);
+    uint64_t cdOffset = u32(&tail[eocd + 16]);
+
+    // ZIP64: the 32-bit fields are maxed out and the real values live in a ZIP64 end-of-central-directory record.
+    if (cdOffset == 0xFFFFFFFF || cdSize == 0xFFFFFFFF || entries == 0xFFFF) {
+        int64_t loc = eocd - 20;
+        if (loc >= 0 && u32(&tail[loc]) == 0x07064b50) {
+            uint64_t z64 = u64(&tail[loc + 8]);
+            uint8_t rec[56];
+            readAt(fd, (int64_t) z64, rec, sizeof rec);
+            if (u32(rec) == 0x06064b50) {
+                entries = u64(&rec[32]);
+                cdSize = u64(&rec[40]);
+                cdOffset = u64(&rec[48]);
+            }
+        }
+    }
+    if (cdOffset + cdSize > (uint64_t) fileSize) throw Error("The downloaded archive is damaged.");
+
+    std::vector<uint8_t> cd(cdSize);
+    readAt(fd, (int64_t) cdOffset, cd.data(), cd.size());
+
+    size_t at = 0;
+    for (uint64_t i = 0; i < entries && at + 46 <= cd.size(); i++) {
+        if (u32(&cd[at]) != 0x02014b50) break;
+        uint16_t method = u16(&cd[at + 10]);
+        uint64_t comp = u32(&cd[at + 20]);
+        uint64_t uncomp = u32(&cd[at + 24]);
+        uint16_t nameLen = u16(&cd[at + 28]);
+        uint16_t extraLen = u16(&cd[at + 30]);
+        uint16_t commentLen = u16(&cd[at + 32]);
+        uint64_t local = u32(&cd[at + 42]);
+        std::string name((const char *) &cd[at + 46], nameLen);
+
+        // ZIP64 extra field (0x0001) carries any value that was stored as 0xFFFFFFFF above, in a fixed order.
+        size_t ex = at + 46 + nameLen;
+        const size_t exEnd = ex + extraLen;
+        while (ex + 4 <= exEnd && ex + 4 <= cd.size()) {
+            uint16_t id = u16(&cd[ex]);
+            uint16_t sz = u16(&cd[ex + 2]);
+            size_t field = ex + 4;
+            if (id == 0x0001) {
+                if (uncomp == 0xFFFFFFFF && field + 8 <= cd.size()) { uncomp = u64(&cd[field]); field += 8; }
+                if (comp == 0xFFFFFFFF && field + 8 <= cd.size()) { comp = u64(&cd[field]); field += 8; }
+                if (local == 0xFFFFFFFF && field + 8 <= cd.size()) { local = u64(&cd[field]); field += 8; }
+            }
+            ex += 4 + sz;
+        }
+
+        if (isDiscFile(name)) return {name, method, comp, uncomp, local, true};
+        at += 46 + nameLen + extraLen + commentLen;
+    }
+    return {};
+}
+
+int64_t dataOffset(int fd, const Member &m) {
+    uint8_t local[30];
+    readAt(fd, (int64_t) m.localHeader, local, sizeof local);
+    if (u32(local) != 0x04034b50) throw Error("The downloaded archive is damaged.");
+    uint16_t nameLen = u16(&local[26]);
+    uint16_t extraLen = u16(&local[28]);
+    return (int64_t) m.localHeader + 30 + nameLen + extraLen;
+}
+} // namespace
+
+namespace zip {
+
+std::string extractDisc(const std::string &zipPath, const std::string &destStem,
+                        const std::function<void(uint64_t, uint64_t)> &progress, const std::function<bool()> &proceed) {
+    int fd = open(zipPath.c_str(), O_RDONLY);
+    if (fd < 0) throw Error("The downloaded archive could not be opened.");
+    int64_t fileSize = lseek(fd, 0, SEEK_END);
+
+    Member m;
+    try {
+        m = findMember(fd, fileSize);
+    } catch (...) {
+        close(fd);
+        throw;
+    }
+    if (!m.found) {
+        close(fd);
+        throw Error("The download holds no Wii disc image (.iso, .wbfs, .rvz or .wia).");
+    }
+    if (m.method != 0 && m.method != 8) {
+        close(fd);
+        throw Error("The archive uses an unsupported compression method.");
+    }
+
+    const std::string outPath = destStem + extensionOf(m.name);
+    const std::string partPath = outPath + ".part";
+    int out = open(partPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (out < 0) {
+        close(fd);
+        throw Error("The disc image could not be written to the SD card.");
+    }
+
+    auto writeOut = [&](const uint8_t *data, size_t n) {
+        for (size_t a = 0; a < n;) {
+            ssize_t w = write(out, data + a, n - a);
+            if (w <= 0) throw Error("The SD card is full or cannot be written. A single file over 4 GB needs an exFAT card.");
+            a += (size_t) w;
+        }
+    };
+
+    int64_t src = dataOffset(fd, m);
+    lseek(fd, (off_t) src, SEEK_SET);
+    uint64_t compLeft = m.compressed, written = 0;
+    Buffer in = buffer(CHUNK);
+
+    try {
+        if (m.method == 0) {
+            while (compLeft > 0) {
+                if (!proceed()) throw Stopped{};
+                size_t want = compLeft < CHUNK ? (size_t) compLeft : CHUNK;
+                ssize_t n = read(fd, in.get(), want);
+                if (n <= 0) throw Error("The downloaded archive is incomplete.");
+                writeOut(in.get(), (size_t) n);
+                compLeft -= (uint64_t) n;
+                written += (uint64_t) n;
+                progress(written, m.uncompressed);
+            }
+        } else {
+            z_stream zs{};
+            if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) throw Error("The archive could not be decompressed.");
+            Buffer obuf = buffer(CHUNK);
+            int status = Z_OK;
+            double report = 0;
+            while (status != Z_STREAM_END) {
+                if (!proceed()) {
+                    inflateEnd(&zs);
+                    throw Stopped{};
+                }
+                if (zs.avail_in == 0 && compLeft > 0) {
+                    size_t want = compLeft < CHUNK ? (size_t) compLeft : CHUNK;
+                    ssize_t n = read(fd, in.get(), want);
+                    if (n <= 0) {
+                        inflateEnd(&zs);
+                        throw Error("The downloaded archive is incomplete.");
+                    }
+                    zs.next_in = in.get();
+                    zs.avail_in = (uInt) n;
+                    compLeft -= (uint64_t) n;
+                }
+                zs.next_out = obuf.get();
+                zs.avail_out = CHUNK;
+                status = inflate(&zs, Z_NO_FLUSH);
+                if (status != Z_OK && status != Z_STREAM_END) {
+                    inflateEnd(&zs);
+                    throw Error("The downloaded archive is corrupted. Try the download again.");
+                }
+                size_t got = CHUNK - zs.avail_out;
+                if (got) {
+                    writeOut(obuf.get(), got);
+                    written += got;
+                    if (written - report >= 8 * 1024 * 1024 || status == Z_STREAM_END) {
+                        report = written;
+                        progress(written, m.uncompressed);
+                    }
+                }
+                if (zs.avail_in == 0 && compLeft == 0 && status != Z_STREAM_END) {
+                    inflateEnd(&zs);
+                    throw Error("The downloaded archive is incomplete.");
+                }
+            }
+            inflateEnd(&zs);
+        }
+    } catch (...) {
+        close(fd);
+        close(out);
+        remove(partPath.c_str());
+        throw;
+    }
+
+    close(fd);
+    close(out);
+    if (rename(partPath.c_str(), outPath.c_str()) != 0) {
+        remove(outPath.c_str());
+        if (rename(partPath.c_str(), outPath.c_str()) != 0) throw Error("The disc image could not be saved.");
+    }
+    progress(m.uncompressed, m.uncompressed);
+    return outPath;
+}
+
+} // namespace zip

@@ -505,7 +505,8 @@ private:
     }
 };
 
-const char *TABS[] = {"Library", "Ready", "Settings"};
+const char *TABS[] = {"Library", "Online", "Ready", "Settings"};
+constexpr int TAB_COUNT = 4;
 
 // Returns the tab the user switched to, or NoTab.
 int tabBar(Screen &s, int current) {
@@ -515,15 +516,15 @@ int tabBar(Screen &s, int current) {
 #ifndef __WIIU__
     preview::screen = TABS[current];
 #endif
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < TAB_COUNT; i++) {
         int w = textWidth(TABS[i], LARGE) + 48;
         if (s.tap({x, 0, w, HEADER})) chosen = i;
         middle(TABS[i], x + w / 2, HEADER / 2, LARGE, i == current ? TEXT : DIM, Center);
         if (i == current) fill({x + 16, HEADER - 7, w - 32, 7}, ACCENT, 3);
         x += w;
     }
-    if (s.pressed(L)) chosen = (current + 2) % 3;
-    if (s.pressed(R)) chosen = (current + 1) % 3;
+    if (s.pressed(L)) chosen = (current + TAB_COUNT - 1) % TAB_COUNT;
+    if (s.pressed(R)) chosen = (current + 1) % TAB_COUNT;
     return chosen == current ? (int) ui::NoTab : chosen;
 }
 
@@ -710,23 +711,29 @@ bool confirm(const std::string &title, const std::string &text, const std::strin
     return dialog(title, text, yes, "Cancel");
 }
 
-bool keyboard(const std::string &title, const std::string &hint, std::string &value, size_t max) {
-    static const std::vector<std::string> rows{"1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm'&."};
-    const int columns = (int) rows[0].size(), kw = 104, kh = 66, gap = 10;
+bool keyboard(const std::string &title, const std::string &hint, std::string &value, size_t max, const std::string &done,
+              bool password, bool fullCharset) {
+    static const std::vector<std::string> lowerRows{"1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm'&."};
+    static const std::vector<std::string> upperRows{"1234567890", "QWERTYUIOP", "ASDFGHJKL_", "ZXCVBNM@.-"};
+    static const std::vector<std::string> symbolRows{"1234567890", "@._-+=/:;,", "!?#$%&*()~", "'\"<>[]{}^`"};
+    const std::vector<std::string> *layers[] = {&lowerRows, &upperRows, &symbolRows};
+    int layer = 0;
+    const int columns = 10, kw = 104, kh = 66, gap = 10;
     const int left = (W - columns * (kw + gap) + gap) / 2, top = 258;
     std::string typed = value;
     Screen s;
     s.focus = columns; // first key of the second row
     while (s.begin()) {
 #ifndef __WIIU__
-        typed += preview::typed();
+        if (!password) typed += preview::typed();
 #endif
+        const std::vector<std::string> &rows = *layers[layer];
         s.title(title);
         text(hint, 48, HEADER + 14, SMALL, DIM, Left, W - 96, true);
         SDL_Rect field{left, 178, columns * (kw + gap) - gap, 64};
         fill(grow(field, 3), ACCENT, 15);
         fill(field, PANEL, 12);
-        std::string shown = typed;
+        std::string shown = password ? std::string(typed.size(), '*') : typed;
         while (textWidth(shown, LARGE) > field.w - 60) shown.erase(0, 1);
         SDL_Rect end = middle(shown, field.x + 22, field.y + field.h / 2, LARGE);
         if (SDL_GetTicks() / 500 % 2 == 0) fill({end.x + end.w + 4, field.y + 13, 3, field.h - 26}, TEXT);
@@ -738,16 +745,28 @@ bool keyboard(const std::string &title, const std::string &hint, std::string &va
                     typed += rows[r][c];
             }
         const int y = top + 4 * (kh + gap);
-        const int w = (field.w - 2 * gap) / 3;
-        bool del = s.button(100, {left, y, w, kh}, "Delete") || s.pressed(X);
-        if (s.button(101, {left + w + gap, y, w, kh}, "Space") && typed.size() < max) typed += ' ';
-        bool done = s.button(102, {left + field.w - w, y, w, kh}, "Search", true) || s.pressed(PLUS);
-        s.hints({{A, "A", "Type"}, {X, "X", "Delete"}, {PLUS, "+", "Search"}, {B, "B", "Cancel"}});
+        bool del = false, confirm = false, cycle = false;
+        if (fullCharset) {
+            const int w = (field.w - 3 * gap) / 4;
+            static const char *MODE[] = {"abc", "ABC", "#+="};
+            cycle = s.button(99, {left, y, w, kh}, MODE[layer]) || s.pressed(Y);
+            del = s.button(100, {left + w + gap, y, w, kh}, "Delete") || s.pressed(X);
+            if (s.button(101, {left + 2 * (w + gap), y, w, kh}, "Space") && typed.size() < max) typed += ' ';
+            confirm = s.button(102, {left + field.w - w, y, w, kh}, done, true) || s.pressed(PLUS);
+            s.hints({{A, "A", "Type"}, {Y, "Y", "Shift"}, {X, "X", "Delete"}, {PLUS, "+", done}, {B, "B", "Cancel"}});
+        } else {
+            const int w = (field.w - 2 * gap) / 3;
+            del = s.button(100, {left, y, w, kh}, "Delete") || s.pressed(X);
+            if (s.button(101, {left + w + gap, y, w, kh}, "Space") && typed.size() < max) typed += ' ';
+            confirm = s.button(102, {left + field.w - w, y, w, kh}, done, true) || s.pressed(PLUS);
+            s.hints({{A, "A", "Type"}, {X, "X", "Delete"}, {PLUS, "+", done}, {B, "B", "Cancel"}});
+        }
         bool cancel = s.pressed(B);
         s.end();
         if (cancel) return false;
+        if (cycle) layer = (layer + 1) % 3;
         if (del && !typed.empty()) typed.pop_back();
-        if (done) {
+        if (confirm) {
             value = typed;
             return true;
         }
@@ -817,7 +836,9 @@ static std::string regionName(const std::string &id) {
     }
 }
 
-Result library(const std::vector<Game> &games, LibraryState &state) {
+static std::string gameRegion(const Game &g) { return g.region.empty() ? regionName(g.id) : g.region; }
+
+Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, const std::string &emptyText) {
     const int columns = 6, coverW = 160, coverH = 224, cellW = 196, cellH = 290, left = (W - columns * cellW) / 2;
     while (alive) {
         std::vector<int> shown;
@@ -829,7 +850,7 @@ Result library(const std::vector<Game> &games, LibraryState &state) {
                 continue;
             auto genres = split(games[i].genre);
             if (!state.genre.empty() && std::find(genres.begin(), genres.end(), state.genre) == genres.end()) continue;
-            if (!state.region.empty() && regionName(games[i].id) != state.region) continue;
+            if (!state.region.empty() && gameRegion(games[i]) != state.region) continue;
             if (lower(games[i].title + " " + games[i].id).find(wanted) == std::string::npos) continue;
             shown.push_back(i);
         }
@@ -861,11 +882,12 @@ Result library(const std::vector<Game> &games, LibraryState &state) {
             s.endScroll();
             if (first) s.reveal(true);
             if (games.empty())
-                text("No games yet.\nCopy your disc dumps to wiibeam/games on the SD card.", W / 2, 290, LARGE, DIM, Center, 900, true);
+                text(emptyText.empty() ? "No games yet.\nCopy your disc dumps to wiibeam/games on the SD card." : emptyText,
+                     W / 2, 290, LARGE, DIM, Center, 900, true);
             else if (shown.empty())
                 text("No games match.", W / 2, 320, LARGE, DIM, Center);
 
-            out.tab = tabBar(s, LibraryTab);
+            out.tab = tabBar(s, tab);
             std::string filter;
             if (state.favoritesOnly) filter = "Favorites";
             if (!state.search.empty()) filter += (filter.empty() ? "" : ", ") + std::string("\"") + state.search + "\"";
@@ -899,7 +921,7 @@ Result library(const std::vector<Game> &games, LibraryState &state) {
         if (region) {
             std::set<std::string> names;
             for (auto &g : games) {
-                std::string reg = regionName(g.id);
+                std::string reg = gameRegion(g);
                 if (!reg.empty()) names.insert(reg);
             }
             std::vector<Choice> choices{{"All regions"}};
@@ -941,7 +963,7 @@ static void drawPill(int x, int y, const std::string &labelText, SDL_Color bg, S
 
 GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes, int start,
                         bool isFavorite, bool isInstalled, uint64_t sdFreeBytes,
-                        const std::string &players, const std::string &synopsis) {
+                        const std::string &players, const std::string &synopsis, bool remote, const std::string &variant) {
     Screen s;
     int mode = std::clamp(start, 0, std::max(0, (int) modes.size() - 1));
     s.focus = 100; // primary action button
@@ -962,7 +984,7 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
     };
 
     std::vector<std::string> badges;
-    if (std::string reg = regionName(game.id); !reg.empty()) badges.push_back(reg);
+    if (std::string reg = gameRegion(game); !reg.empty()) badges.push_back(reg);
     if (!game.id.empty()) badges.push_back(game.id);
     if (!game.format.empty()) {
         std::string fmt = lower(game.format);
@@ -1008,7 +1030,7 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
                 totalW += textWidth(rlist[i], SMALL) + 22 + (i ? 6 : 0);
             int px = rowX + (maxRowW - totalW) / 2;
             for (const auto &b : rlist) {
-                SDL_Color tc = b == "Installed" ? GOOD : (b == regionName(game.id) ? ACCENT : TEXT);
+                SDL_Color tc = b == "Installed" ? GOOD : (b == gameRegion(game) ? ACCENT : TEXT);
                 int w = 0;
                 drawPill(px, py, b, RAISED, tc, w);
                 px += w + 8;
@@ -1039,9 +1061,10 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
             iy = gRect.y + gRect.h + 12;
         }
 
-        // Selector rows reserve height at the bottom of the card
+        // Selector rows reserve height at the bottom of the card (one for Controller, plus Version when online)
+        const bool versionRow = remote && !variant.empty();
         const int selRowH = 50, selGap = 10;
-        const int bottomControlsH = 74 + selRowH + selGap + 18;
+        const int bottomControlsH = 74 + (versionRow ? 2 : 1) * (selRowH + selGap) + 18;
         const int synBottom = mainCard.y + mainCard.h - bottomControlsH;
 
         // Scrollable synopsis region with subtle vertical scrollbar
@@ -1092,15 +1115,16 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
             return hit;
         };
 
+        bool variantHit = versionRow && selectorRow(96, "Version", variant, ACCENT);
         bool modeHit = selectorRow(97, "Controller", modes.empty() ? "Default" : shortMode(modes[mode]), TEXT);
 
         // Bottom primary action bar
         SDL_Rect favBtn{mainCard.x + 30, mainCard.y + mainCard.h - 74, 210, 56};
         SDL_Rect goBtn{mainCard.x + 254, mainCard.y + mainCard.h - 74, mainCard.w - 284, 56};
         bool favHit = s.button(99, favBtn, isFavorite ? "Favorited" : "Favorite", false, NORMAL) || s.pressed(X);
-        bool go = s.button(100, goBtn, "Convert and install", true, LARGE) || s.pressed(PLUS);
+        bool go = s.button(100, goBtn, remote ? "Download and install" : "Convert and install", true, LARGE) || s.pressed(PLUS);
 
-        std::vector<Hint> hints{{PLUS, "+", "Install"}};
+        std::vector<Hint> hints{{PLUS, "+", remote ? "Download" : "Install"}};
         hints.push_back({X, "X", isFavorite ? "Unfavorite" : "Favorite"});
         hints.push_back({A, "A", "Select"});
         hints.push_back({B, "B", "Back"});
@@ -1108,12 +1132,13 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
 
         bool back = s.pressed(B);
         s.end();
-        if (modeHit) return {-1, false, true};
-        if (favHit) return {-1, true, false};
-        if (back) return {-1, false, false};
-        if (go) return {mode, false, false};
+        if (variantHit) return {-1, false, false, true};
+        if (modeHit) return {-1, false, true, false};
+        if (favHit) return {-1, true, false, false};
+        if (back) return {-1, false, false, false};
+        if (go) return {mode, false, false, false};
     }
-    return {-1, false, false};
+    return {-1, false, false, false};
 }
 
 void drawStepBar(int cx, int y, int width, int activeStep) {

@@ -18,7 +18,10 @@ void allowHome(bool on); // the HOME Menu is blocked during transfers and instal
 void message(const std::string &title, const std::string &text, const std::string &button = "OK");
 bool confirm(const std::string &title, const std::string &text, const std::string &yes = "Continue");
 
-bool keyboard(const std::string &title, const std::string &hint, std::string &value, size_t max);
+// A full-screen on-screen keyboard. `done` is the confirm button's label. With `fullCharset` the user can reach
+// uppercase letters and symbols (needed for an email or password); `password` hides what is typed.
+bool keyboard(const std::string &title, const std::string &hint, std::string &value, size_t max,
+              const std::string &done = "Search", bool password = false, bool fullCharset = false);
 
 struct Choice {
     std::string title, detail = {};
@@ -26,8 +29,8 @@ struct Choice {
     enum Tone { Normal, Good, Bad } tone = Normal;
 };
 
-// The three main pages share a tab bar. Other lists have none.
-enum Tab { NoTab = -1, LibraryTab, ReadyTab, SettingsTab };
+// The four main pages share a tab bar. Other lists have none.
+enum Tab { NoTab = -1, LibraryTab, OnlineTab, ReadyTab, SettingsTab };
 struct Result {
     int index = -1;  // chosen item, or -1
     int tab = NoTab; // the user switched to this tab
@@ -40,6 +43,7 @@ Result list(const std::string &title, const std::vector<Choice> &items, int star
 struct Game {
     std::string key, id, title, genre, format;
     uint64_t size = 0;
+    std::string region; // set for online games; local games derive it from the id
 };
 struct LibraryState { // remembered between visits
     std::string search, genre, region, focusKey;
@@ -52,11 +56,14 @@ struct GamePageResult {
     int mode = -1; // chosen mode, or -1 if backed out
     bool favoriteToggled = false;
     bool modePickerRequested = false;
+    bool variantPickerRequested = false;
 };
-Result library(const std::vector<Game> &games, LibraryState &state);
+Result library(const std::vector<Game> &games, LibraryState &state, Tab tab = LibraryTab, const std::string &emptyText = "");
+// `remote` turns the primary action into a download. `variant`, when set, adds a Version row for picking a release.
 GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes, int start,
                         bool isFavorite, bool isInstalled, uint64_t sdFreeBytes,
-                        const std::string &players = "", const std::string &synopsis = "");
+                        const std::string &players = "", const std::string &synopsis = "",
+                        bool remote = false, const std::string &variant = "");
 
 // Covers are fetched on their own thread. The source returns PNG data, or nothing if there is no cover.
 void setCoverSource(std::function<std::string(const std::string &gameId)> source);

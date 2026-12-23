@@ -2,8 +2,8 @@
 
 # WiiBeam for Wii U
 
-Turns dumps of your own Wii discs into channels on the Wii U Menu. The console does everything itself: no server, no PC
-and no pairing.
+Turns Wii discs into channels on the Wii U Menu, from your own dumps on the SD card or downloaded from Archive.org's
+Redump collections. The console does everything itself: no server, no PC and no pairing.
 
 > Looking for the version that converts on Home Assistant? It is now
 > [WiiBeamAppHAOS](https://github.com/prodromospapaS/WiiBeamAppHAOS).
@@ -13,11 +13,13 @@ and no pairing.
 ## What you need
 
 - A Wii U with [Aroma](https://wiiu.hacks.guide/) and its signature patches
-- An SD card with room for the dump and the converted game, so up to twice the size of the game
-- Dumps of Wii discs you own
+- An SD card with room for the dump and the converted game, so up to twice the size of the game (more when
+  downloading, which also needs room for the archive while it unpacks)
+- Dumps of Wii discs you own, or an internet connection to download them from Archive.org
 - One Wii title from your own Wii U to use as the base, such as a Wii game you bought in the eShop
 
-WiiBeam does not include or download games, base titles or console keys.
+WiiBeam does not include games, base titles or console keys. Downloads come from Archive.org's public Redump
+collections using your own connection, and your own account when a collection asks for one.
 
 ## Use
 
@@ -30,6 +32,14 @@ You choose where to install before the conversion starts, so you can leave the c
 open: the HOME Menu is blocked while it works. If installing fails, the converted game stays on the **Ready** page.
 
 If no Wii title is installed, copy the `code`, `content` and `meta` folders of one you dumped to `wiibeam/base`.
+
+### Online
+
+The **Online** page lists the games in Archive.org's Wii Redump collections. Pick one, choose a version if more than one
+exists, and it downloads to the SD card, unpacks, and converts and installs like a local dump. The download resumes if
+it is interrupted. Most games download without an account; if a collection asks you to sign in, add your Archive.org
+email and password under **Settings → Archive.org account**, which are sent only to Archive.org and kept on the SD card.
+A single download over 4 GB needs an SD card formatted as exFAT, since FAT32 cannot hold a file that large.
 
 ### Formats
 
@@ -49,8 +59,8 @@ are left out, which also skips the update partition. Reading, encryption on all 
 side by side. The package needs hashes of up to 256 MB of data that comes later, so that much is held in memory instead of
 going back and forth on the SD card.
 
-The encryption keys are read from the console, kept in memory and never saved or sent. The app only goes online for
-covers, menu artwork and descriptions, and works without them.
+The encryption keys are read from the console, kept in memory and never saved or sent. Apart from downloading games on
+the Online page, the app only goes online for covers, menu artwork and descriptions, and works without them.
 
 ## Development
 
@@ -67,7 +77,9 @@ preview/run.sh   # runs the app on your PC and saves screenshots
 | `source/disc.cpp` | Reads ISO, WBFS, RVZ and WIA |
 | `source/convert.cpp` | Builds the Wii U title: disc container, firmware patches and settings |
 | `source/package.cpp` | Writes the installable package |
-| `source/artwork.cpp`, `net.cpp` | Covers, menu icon and boot screens |
+| `source/artwork.cpp`, `net.cpp` | Covers, menu icon and boot screens; HTTP, including the resumable downloader |
+| `source/archive.cpp` | Archive.org catalog, sign-in and game download |
+| `source/zip.cpp`, `json.h` | Unpacks a downloaded archive; reads catalog and sign-in replies |
 | `source/console.cpp` | Installed titles, keys and installing |
 | `source/ui.cpp`, `main.cpp` | Screens and app flow |
 
