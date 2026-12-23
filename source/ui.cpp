@@ -1035,7 +1035,6 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
             badges.push_back(fmt);
         }
     }
-    if (game.size > 0) badges.push_back(sizeText(game.size));
     if (!players.empty()) badges.push_back(players + "P");
     if (isInstalled) badges.push_back("Installed");
 
@@ -1087,11 +1086,12 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         text("Details", mainCard.x + 30, mainCard.y + 20, LARGE);
         fill({mainCard.x + 30, mainCard.y + 64, mainCard.w - 60, 2}, RAISED);
 
-        // Genre + players subtitle
+        // Genre + players + size subtitle
         int iy = mainCard.y + 78;
         std::string metaLine;
         if (!game.genre.empty()) metaLine = game.genre;
         if (!players.empty()) metaLine += (metaLine.empty() ? "" : "  ·  ") + players + " player" + (players == "1" ? "" : "s");
+        if (game.size > 0) metaLine += (metaLine.empty() ? "" : "  ·  ") + sizeText(game.size);
         if (!metaLine.empty()) {
             SDL_Rect gRect = text(metaLine, mainCard.x + 30, iy, NORMAL, TEXT, Left, mainCard.w - 60, true);
             iy = gRect.y + gRect.h + 12;

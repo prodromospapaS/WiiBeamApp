@@ -127,7 +127,8 @@ std::vector<std::string> coverLanguages(const std::string &id) {
 
 std::string fetchCoverFrom(const std::string &console, const std::string &folder, const std::string &id,
                            const std::function<bool()> &proceed) {
-    if (id.size() != 6) return "";
+    // Wii uses a 6-char GameTDB id; Wii U eShop titles use a 4-char one. Both carry the region letter at index 3.
+    if (id.size() != 6 && id.size() != 4) return "";
     for (auto &l : coverLanguages(id)) {
         std::string png = net::fetch("https://art.gametdb.com/" + console + "/" + folder + "/" + l + "/" + id + ".png", proceed);
         if (png.rfind("\x89PNG", 0) == 0) return png;

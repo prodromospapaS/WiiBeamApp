@@ -824,7 +824,9 @@ ui::Result showWiiU() {
         for (const auto &e : entries) {
             ui::Game g{e.titleId, e.titleId, e.name, e.genre, "NUS", 0, e.region};
             if (!e.art.empty()) g.cover = "wiiu-" + e.art;
-            g.demo = e.titleId.rfind("00050002", 0) == 0;
+            // Demos are their own title type (00050002); event previews are regular 00050000 titles flagged by name.
+            g.demo = e.titleId.rfind("00050002", 0) == 0 || e.name.rfind("(Event Preview)", 0) == 0 ||
+                     e.name.find("(Demo)") != std::string::npos;
             games.push_back(g);
         }
         wiiuState.hideInstalled = library.hideInstalled;
@@ -839,7 +841,8 @@ ui::Result showWiiU() {
         if (auto it = sizeCache.find(selected.titleId); it != sizeCache.end()) {
             sizeNow = it->second;
         } else {
-            ui::work("Size", [&] { sizeNow = nus::fetchSize(selected.titleId, [] { return !ui::cancelled(); }); }, "Stop");
+            // Not cancellable: a quick metadata read finishes without a visible screen, and B must not drop the size.
+            ui::work("Reading game size", [&] { sizeNow = nus::fetchSize(selected.titleId, [] { return !ui::cancelled(); }); }, "");
             sizeCache[selected.titleId] = sizeNow;
         }
         while (ui::running()) {
