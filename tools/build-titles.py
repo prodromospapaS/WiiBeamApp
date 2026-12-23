@@ -169,6 +169,10 @@ def main():
     gametdb = load_gametdb()
     index = index_gametdb(gametdb) if gametdb else {}
     if not index:
+        # Don't overwrite a good committed catalog with an art-less one just because GameTDB was flaky this run.
+        if os.path.exists(OUT):
+            print("[titles] GameTDB unavailable; keeping the existing enriched catalog", file=sys.stderr)
+            return 0
         print("[titles] GameTDB unavailable; writing names and IDs without art/synopsis", file=sys.stderr)
 
     seen = set()
@@ -186,19 +190,12 @@ def main():
             continue
         seen.add(tid_hex)
         region = region_of(m.group(3))
-        demo = tid_hex[:8] == "00050002"
         c = match(index, name, region)
         if c:
             matched += 1
-            display = c["title"]
-            genre = "Demo" if demo else c["genre"]
-            art = c["art"]
-            desc = c["syn"][:DESC_MAX]
+            display, genre, art, desc = c["title"], c["genre"], c["art"], c["syn"][:DESC_MAX]
         else:
-            display = name
-            genre = "Demo" if demo else ""
-            art = ""
-            desc = ""
+            display, genre, art, desc = name, "", "", ""
         rows.append((clean_field(display) or tid_hex, tid_hex, region, genre, art, desc))
 
     if not rows:

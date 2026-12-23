@@ -775,6 +775,21 @@ void downloadAndInstallWiiU(nus::Entry entry) {
     ui::message("Installed", entry.name + " is ready on the Wii U Menu.");
 }
 
+// A demo, trial or event preview: by title type (00050002) or a whole-word marker in the name, so real games like
+// "Demon's Crest" and "Muramasa: The Demon Blade" are never mistaken for demos.
+static bool isWiiUDemo(const std::string &titleId, const std::string &name) {
+    if (titleId.rfind("00050002", 0) == 0) return true;
+    std::string s = name;
+    for (char &c : s) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    auto alnum = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'); };
+    auto word = [&](const std::string &w) {
+        for (size_t p = s.find(w); p != std::string::npos; p = s.find(w, p + 1))
+            if ((p == 0 || !alnum(s[p - 1])) && (p + w.size() >= s.size() || !alnum(s[p + w.size()]))) return true;
+        return false;
+    };
+    return word("demo") || s.find("event preview") != std::string::npos || word("trial version") || word("kiosk");
+}
+
 ui::Result showWiiU() {
     ui::LibraryState &wiiuState = wiiuLibrary;
     auto entries = loadWiiUCatalog();
@@ -824,9 +839,7 @@ ui::Result showWiiU() {
         for (const auto &e : entries) {
             ui::Game g{e.titleId, e.titleId, e.name, e.genre, "NUS", 0, e.region};
             if (!e.art.empty()) g.cover = "wiiu-" + e.art;
-            // Demos are their own title type (00050002); event previews are regular 00050000 titles flagged by name.
-            g.demo = e.titleId.rfind("00050002", 0) == 0 || e.name.rfind("(Event Preview)", 0) == 0 ||
-                     e.name.find("(Demo)") != std::string::npos;
+            g.demo = isWiiUDemo(e.titleId, e.name);
             games.push_back(g);
         }
         wiiuState.hideInstalled = library.hideInstalled;
