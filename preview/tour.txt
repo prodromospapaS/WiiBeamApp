@@ -1,47 +1,24 @@
+# Walks the whole UI: welcome, base-title pick, the Games catalog, Ready, and Settings (down to Clear cache).
 until Welcome to WiiBeam
 shot 01-welcome
 key A
 until Pick an installed Wii title
 shot 02-base
 key A
-until Some files cannot be used
-shot 03-problems
-key A
-until Library
-wait 5000
-shot 10-library
-key X
-until Filter
-shot 11-genres
-key B
-until Library
-key Y
-until Search
-type sports
-wait 200
-shot 12-search
-key PLUS
-until Library
-shot 13-search-result
-key A
-until Wii Sports
-shot 14-game
-key PLUS
-until Where should it be installed?
-shot 15-where
-key A
-until Converting
-shot 16-converting
-until Installing
-wait 500
-shot 17-installing
-until Installed
-shot 18-installed
-key A
-until Library
+wait 25000
+shot 10-games
 key R
 until Ready
-shot 19-ready-empty
+shot 11-ready-empty
 key R
 until Settings
-shot 20-settings
+shot 12-settings
+key DOWN
+key DOWN
+key DOWN
+key DOWN
+key DOWN
+key DOWN
+wait 300
+shot 13-settings-clear-cache
+quit

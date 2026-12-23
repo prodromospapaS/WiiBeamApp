@@ -10,4 +10,4 @@ docker build -q -t wiibeam-tests - < tests/Dockerfile >/dev/null
 docker build -q -t wiibeam-preview - < preview/Dockerfile >/dev/null
 mkdir -p build/preview
 docker run --rm --init --tmpfs /tmp:exec,size=2g -v "$dir:/src:ro" -v "$dir/build/preview:/out" wiibeam-preview \
-  sh /src/preview/inside.sh "${@:-tour.txt touch.txt quit.txt}"
+  sh /src/preview/inside.sh "${@:-tour.txt}"

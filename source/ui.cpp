@@ -505,8 +505,8 @@ private:
     }
 };
 
-const char *TABS[] = {"Library", "Online", "Ready", "Settings"};
-constexpr int TAB_COUNT = 4;
+const char *TABS[] = {"Games", "Ready", "Settings"};
+constexpr int TAB_COUNT = 3;
 
 // Returns the tab the user switched to, or NoTab.
 int tabBar(Screen &s, int current) {
@@ -882,8 +882,7 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             s.endScroll();
             if (first) s.reveal(true);
             if (games.empty())
-                text(emptyText.empty() ? "No games yet.\nCopy your disc dumps to wiibeam/games on the SD card." : emptyText,
-                     W / 2, 290, LARGE, DIM, Center, 900, true);
+                text(emptyText.empty() ? "No games." : emptyText, W / 2, 290, LARGE, DIM, Center, 900, true);
             else if (shown.empty())
                 text("No games match.", W / 2, 320, LARGE, DIM, Center);
 

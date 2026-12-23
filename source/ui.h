@@ -29,8 +29,8 @@ struct Choice {
     enum Tone { Normal, Good, Bad } tone = Normal;
 };
 
-// The four main pages share a tab bar. Other lists have none.
-enum Tab { NoTab = -1, LibraryTab, OnlineTab, ReadyTab, SettingsTab };
+// The main pages share a tab bar. Other lists have none.
+enum Tab { NoTab = -1, GamesTab, ReadyTab, SettingsTab };
 struct Result {
     int index = -1;  // chosen item, or -1
     int tab = NoTab; // the user switched to this tab
@@ -58,7 +58,7 @@ struct GamePageResult {
     bool modePickerRequested = false;
     bool variantPickerRequested = false;
 };
-Result library(const std::vector<Game> &games, LibraryState &state, Tab tab = LibraryTab, const std::string &emptyText = "");
+Result library(const std::vector<Game> &games, LibraryState &state, Tab tab = GamesTab, const std::string &emptyText = "");
 // `remote` turns the primary action into a download. `variant`, when set, adds a Version row for picking a release.
 GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes, int start,
                         bool isFavorite, bool isInstalled, uint64_t sdFreeBytes,
