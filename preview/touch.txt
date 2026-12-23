@@ -1,0 +1,37 @@
+# Starts with saved settings and uses the touch screen. Mario Kart is only a header, so converting it fails.
+until Some files cannot be used
+tap 640 590
+until Library
+wait 2500
+shot 30-saved
+key B
+wait 200
+key Y
+until Search
+type kart
+key PLUS
+until Library
+tap 140 230
+until Mario Kart Wii
+shot 31-game
+tap 800 590
+until Where should it be installed?
+tap 640 170
+until Mario Kart Wii
+wait 300
+shot 32-failed
+key A
+until Library
+tap 260 45
+until Ready
+tap 510 45
+until Settings
+tap 400 170
+until Pick an installed Wii title
+key B
+until Settings
+key L
+until Ready
+key L
+until Library
+shot 33-library-again

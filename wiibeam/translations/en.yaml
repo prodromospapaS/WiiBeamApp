@@ -1,4 +1,0 @@
-configuration:
-  download_artwork:
-    name: Download artwork
-    description: Look up covers, Home menu icons and boot screens online by game ID. When off, a plain title card is drawn.

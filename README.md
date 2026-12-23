@@ -1,106 +1,82 @@
-<p align="center"><img src="wiibeam/icon.png" width="140" alt="WiiBeam logo"></p>
+<p align="center"><img src="meta/logo.png" width="140" alt="WiiBeam logo"></p>
 
-# WiiBeam for Home Assistant and Wii U
+# WiiBeam for Wii U
 
-Turn dumps of your own Wii discs into Wii U channels. Home Assistant does the conversion, and an app on the
-Wii U downloads, installs, and cleans up the result. The two can be on different networks.
+Turns dumps of your own Wii discs into channels on the Wii U Menu. The console does everything itself: no server, no PC
+and no pairing.
 
-**[Download the latest Wii U app (`wiibeam.zip` / `wiibeam.wuhb`)](https://github.com/prodromospapaS/WiiBeamAppHAOS/releases/latest)**
+> Looking for the version that converts on Home Assistant? It is now
+> [WiiBeamAppHAOS](https://github.com/prodromospapaS/WiiBeamAppHAOS).
 
-> Extract `wiibeam.zip` and copy the `wiibeam` folder straight into `wiiu/apps/` on your SD card.
+> **Early version.** The converter is tested on a PC, but it has not been confirmed on a real console yet.
 
 ## What you need
 
-- Home Assistant OS on a 64-bit Intel/AMD or ARM machine, with at least 20 GB free
-- A Home Assistant address reachable from your Wii U (local `http://<ip>:8123` on your home network, or HTTPS for remote use)
-- A Wii U with [Aroma](https://wiiu.hacks.guide/), its signature patches, and free space on the SD card
-- Dumps of Wii discs you own (`.iso`, `.wbfs`, `.rvz` or `.wia`)
+- A Wii U with [Aroma](https://wiiu.hacks.guide/) and its signature patches
+- An SD card with room for the dump and the converted game, so up to twice the size of the game
+- Dumps of Wii discs you own
 - One Wii title from your own Wii U to use as the base, such as a Wii game you bought in the eShop
 
-WiiBeam does not include games, base titles or console keys.
+WiiBeam does not include or download games, base titles or console keys.
 
-## 1. Install in Home Assistant
+## Use
 
-1. Open **Settings > Apps** (called *Add-ons* in older versions) and go to the store.
-2. Open the menu in the top right, choose **Repositories**, and add
-   `https://github.com/prodromospapaS/WiiBeamAppHAOS`
-3. Install **WiiBeam** and start it. The first install builds the app on your machine and can take several minutes.
-4. Open WiiBeam from the sidebar and press **Install integration**, then **restart Home Assistant** (*Developer Tools → Restart*).
-5. Go to **Settings > Devices & services** and accept **WiiBeam** under **Discovered**. If it is not listed, click **+ Add integration**, search for **WiiBeam**, enter the add-on's hostname (shown on its Info page), and port `8098`. *(The Wii U app will say "WiiBeam was not found at this address" until this integration is added.)*
+1. Copy the `wiibeam` folder with `wiibeam.wuhb` to `wiiu/apps/` on the SD card.
+2. Copy your dumps to `wiibeam/games` on the SD card. Dumps in `wbfs`, where USB loaders keep them, are found too.
+3. Open **WiiBeam** and pick the installed Wii title to build games around. It is only read, never changed.
+4. Pick a game, choose how the GamePad should work, and press **Convert and install**.
 
-The **WiiBeam** integration page displays your **Home network address**, **Remote address**, and **App host** as diagnostic sensors.
+You choose where to install before the conversion starts, so you can leave the console alone after that. Keep the app
+open: the HOME Menu is blocked while it works. If installing fails, the converted game stays on the **Ready** page.
 
-## 2. Set up Home Assistant and Wii U together
+If no Wii title is installed, copy the `code`, `content` and `meta` folders of one you dumped to `wiibeam/base`.
 
-1. Open the **WiiBeam** page in Home Assistant and leave it open. It shows your current Home Assistant address and lets you create a pairing code.
-2. Copy `wiibeam/wiibeam.wuhb` to `wiiu/apps/wiibeam/` on your SD card.
-3. Open **WiiBeam** from the Wii U Menu and choose **Start setup**:
-   1. **Server:** type the Home Assistant address shown on the WiiBeam page.
-   2. **Pairing:** type the 8-character code from **Create pairing code** on the WiiBeam page.
-   3. **Base title:** pick an installed Wii title. It is copied to your server.
-   4. **Keys:** agree to send the two encryption keys that packages need. They are the same on every Wii U.
+### Formats
 
-If no Wii title is installed, copy the `code`, `content` and `meta` folders of one you dumped to
-`share/wiibeam/base`, then press **Import from share** on the WiiBeam page.
+| Format | Notes |
+| :-- | :-- |
+| `.rvz` | Recommended. Use Zstandard compression, Dolphin's default. |
+| `.wbfs` | Also split into `.wbf1`, `.wbf2`, ... |
+| `.iso` | FAT32 cannot hold files over 4 GB, so split it into `.iso`, `.is1`, ... or use RVZ |
+| `.wia` | Only uncompressed |
 
-## 3. Add games and play
+Korean discs need RVZ, because the console does not provide their key.
 
-You can get games in any of four ways:
-- **Archive.org Redump catalog (built in, same method as desktop WiiBeam):** Enabled by default using the
-  `Wii-Redump-2024-Individual-Games-Part1`–`Part6` collections. Open the **WiiBeam** page in Home Assistant to
-  sign in with your free Archive.org account (email/password or cookies), optionally filter by region, browse/search
-  the catalog, or browse and trigger conversions directly from the Wii U. Downloads support resume and automatically
-  extract and clean up temporary files when done.
-- Upload your own disc dumps directly on the **WiiBeam** page in Home Assistant.
-- Copy them to `share/wiibeam/games`.
-- Set a **Remote library URL** on the WiiBeam page pointing to your own HTTP/HTTPS directory listing or JSON index.
-  You can use the included helper script (with HTTP `Range` support for fast header probing):
-  ```sh
-  python scripts/serve_library.py "D:\WiiGames" --port 8000
-  # or serve a text file with one local URL per line:
-  python scripts/serve_library.py --urls local_urls.txt --port 8000
-  ```
+## How it works
 
-On the Wii U, open **Library** to browse your games with box cover art, genre filtering (`X`), and search (`Y`).
-Pick a game and how the GamePad should work, and Home Assistant converts it (downloading remote sources on demand
-and deleting the temporary disc copy when done). The Wii U app shows free SD space, downloads with resume support,
-installs directly to USB storage or console memory, and deletes the temporary files from both the SD card and the
-server once installed.
+The dump is read, converted and packed in one pass from the SD card to the SD card. Sectors that no file on the disc uses
+are left out, which also skips the update partition. Reading, encryption on all three processor cores, and writing run
+side by side. The package needs hashes of up to 256 MB of data that comes later, so that much is held in memory instead of
+going back and forth on the SD card.
 
-## How it connects
-
-```
-Wii U app --HTTPS/HTTP--> your Home Assistant address --> WiiBeam integration --> WiiBeam app
-```
-
-The Wii U always makes the connection, so nothing needs opening at its end. Pairing gives each console its own key,
-which you can revoke on the WiiBeam page. That key only works for WiiBeam, not for the rest of Home Assistant. The admin
-page stays behind your Home Assistant sign-in. The console keeps its key in `wiibeam/settings.txt` on the SD card, so
-unpair it if you give the card away.
+The encryption keys are read from the console, kept in memory and never saved or sent. The app only goes online for
+covers, menu artwork and descriptions, and works without them.
 
 ## Development
 
 All scripts need only Docker.
 
 ```sh
-wiibeam/test.sh      # server tests, using synthetic discs
-wiiu/build.sh        # builds wiiu/build/wiibeam.wuhb
-wiiu/preview/run.sh  # runs the Wii U UI on your PC and saves screenshots
+./build.sh       # builds build/wiibeam.wuhb
+tests/run.sh     # converts made-up discs and checks them against wit, nod and NUSPacker
+preview/run.sh   # runs the app on your PC and saves screenshots
 ```
 
-| Folder | Contents |
+| File | Contents |
 | :-- | :-- |
-| `wiibeam/` | Home Assistant app: conversion server and admin page |
-| `wiibeam/integration/` | Home Assistant integration that forwards console requests and exposes address sensors |
-| `wiiu/` | Wii U app |
-| `scripts/` | Optional helper script (`serve_library.py`) to serve a local disc folder or URL list |
+| `source/disc.cpp` | Reads ISO, WBFS, RVZ and WIA |
+| `source/convert.cpp` | Builds the Wii U title: disc container, firmware patches and settings |
+| `source/package.cpp` | Writes the installable package |
+| `source/artwork.cpp`, `net.cpp` | Covers, menu icon and boot screens |
+| `source/console.cpp` | Installed titles, keys and installing |
+| `source/ui.cpp`, `main.cpp` | Screens and app flow |
 
 ## Credits
 
-[wit](https://wit.wiimm.de/), [nod](https://github.com/encounter/nod),
-[NUSPacker](https://github.com/Maschell/nuspacker), [wut](https://github.com/devkitPro/wut),
-[libmocha](https://github.com/wiiu-env/libmocha), [GameTDB](https://www.gametdb.com/) and
-[UWUVCI-Images](https://github.com/UWUVCI-Prime/UWUVCI-Images). The firmware patches come from FIX94's
-[nfs2iso2nfs](https://github.com/FIX94/nfs2iso2nfs).
+[wut](https://github.com/devkitPro/wut), [libmocha](https://github.com/wiiu-env/libmocha),
+[GameTDB](https://www.gametdb.com/) and [UWUVCI-Images](https://github.com/UWUVCI-Prime/UWUVCI-Images). The package layout
+follows [NUSPacker](https://github.com/Maschell/nuspacker), RVZ support follows
+[Dolphin's documentation](https://github.com/dolphin-emu/dolphin/blob/master/docs/WiaAndRvz.md), and the firmware patches
+come from FIX94's [nfs2iso2nfs](https://github.com/FIX94/nfs2iso2nfs).
 
 Not affiliated with Nintendo.

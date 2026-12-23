@@ -1,0 +1,168 @@
+#include "artwork.h"
+#include "error.h"
+#include "net.h"
+#include "ui.h"
+#include <SDL.h>
+#include <SDL_image.h>
+#include <algorithm>
+#include <memory>
+
+namespace {
+struct FreeSurface {
+    void operator()(SDL_Surface *s) const { SDL_FreeSurface(s); }
+};
+using Picture = std::unique_ptr<SDL_Surface, FreeSurface>;
+constexpr Uint32 FORMAT = SDL_PIXELFORMAT_ARGB8888;
+
+Picture check(SDL_Surface *s) {
+    if (!s) throw Error("The game's artwork could not be made.");
+    return Picture(s);
+}
+
+Picture blank(int w, int h, Uint32 color) {
+    Picture p = check(SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, FORMAT));
+    SDL_FillRect(p.get(), nullptr, color);
+    return p;
+}
+
+Picture load(const std::string &png) {
+    if (png.empty()) return nullptr;
+    Picture raw(IMG_Load_RW(SDL_RWFromConstMem(png.data(), (int) png.size()), 1));
+    if (!raw) return nullptr;
+    Picture p(SDL_ConvertSurfaceFormat(raw.get(), FORMAT, 0));
+    return p && p->w >= 16 && p->h >= 16 ? std::move(p) : nullptr;
+}
+
+Picture stretch(SDL_Surface *from, SDL_Rect part, int w, int h) {
+    Picture p = blank(w, h, 0xFF000000);
+    SDL_SoftStretchLinear(from, &part, p.get(), nullptr);
+    return p;
+}
+
+// Halving first keeps small pictures from looking jagged.
+Picture resize(SDL_Surface *from, SDL_Rect part, int w, int h) {
+    Picture p;
+    while (part.w >= w * 2 && part.h >= h * 2) {
+        p = stretch(from, part, part.w / 2, part.h / 2);
+        from = p.get();
+        part = {0, 0, p->w, p->h};
+    }
+    return stretch(from, part, w, h);
+}
+Picture resize(const Picture &p, int w, int h) { return resize(p.get(), {0, 0, p->w, p->h}, w, h); }
+
+// The cover, blurred and darkened, over the whole area with the sharp cover on top.
+Picture fromCover(const Picture &cover, int w, int h, SDL_Rect place) {
+    SDL_Rect part{0, 0, cover->w, cover->h};
+    if (part.w * h > part.h * w) {
+        part.w = part.h * w / h;
+        part.x = (cover->w - part.w) / 2;
+    } else {
+        part.h = part.w * h / w;
+        part.y = (cover->h - part.h) / 2;
+    }
+    Picture out = resize(resize(resize(cover.get(), part, 16, 12), 80, 60), w, h);
+    for (int y = 0; y < h; y++) {
+        auto *row = reinterpret_cast<Uint32 *>(static_cast<Uint8 *>(out->pixels) + y * out->pitch);
+        for (int x = 0; x < w; x++) row[x] = 0xFF000000 | ((row[x] >> 2 & 0x3F3F3F) + (row[x] >> 3 & 0x1F1F1F));
+    }
+    const int coverW = std::min(place.w, place.h * cover->w / cover->h), coverH = coverW * cover->h / cover->w;
+    Picture front = resize(cover, coverW, coverH);
+    SDL_SetSurfaceBlendMode(front.get(), SDL_BLENDMODE_NONE);
+    SDL_Rect at{place.x + (place.w - coverW) / 2, place.y + (place.h - coverH) / 2, coverW, coverH};
+    SDL_BlitSurface(front.get(), nullptr, out.get(), &at);
+    return out;
+}
+
+void write(SDL_Surface *out, const std::string &title, int x, int width, int middle) {
+    Picture text(ui::textImage(title, width));
+    if (!text) return;
+    SDL_Rect at{x, middle - text->h / 2, 0, 0};
+    SDL_BlitSurface(text.get(), nullptr, out, &at);
+}
+
+// Uncompressed, rows from bottom to top, as the console expects.
+std::string tga(const Picture &p, int bits) {
+    const int w = p->w, h = p->h, bytes = bits / 8;
+    std::string out(18, '\0');
+    out[2] = 2;
+    out[12] = (char) w;
+    out[13] = (char) (w >> 8);
+    out[14] = (char) h;
+    out[15] = (char) (h >> 8);
+    out[16] = (char) bits;
+    out[17] = bits == 32 ? 8 : 0;
+    out.reserve(18 + (size_t) w * h * bytes);
+    for (int y = h - 1; y >= 0; y--) {
+        auto *row = reinterpret_cast<const Uint32 *>(static_cast<const Uint8 *>(p->pixels) + y * p->pitch);
+        for (int x = 0; x < w; x++)
+            for (int b = 0; b < bytes; b++) out += (char) (row[x] >> b * 8);
+    }
+    return out;
+}
+} // namespace
+
+namespace artwork {
+std::string fetchCover(const std::string &id, const std::function<bool()> &proceed) {
+    if (id.size() != 6) return "";
+    std::string own = "EN";
+    switch (id[3]) {
+        case 'E': case 'N': own = "US"; break;
+        case 'J': own = "JA"; break;
+        case 'K': case 'Q': case 'T': own = "KO"; break;
+        case 'D': own = "DE"; break;
+        case 'F': own = "FR"; break;
+        case 'S': own = "ES"; break;
+        case 'I': own = "IT"; break;
+        case 'H': own = "NL"; break;
+        case 'U': own = "AU"; break;
+        case 'R': own = "RU"; break;
+        case 'W': own = "ZH"; break;
+    }
+    std::vector<std::string> languages{own};
+    for (const char *l : {"EN", "US", "JA"})
+        if (l != own) languages.push_back(l);
+    for (auto &l : languages) {
+        std::string png = net::fetch("https://art.gametdb.com/wii/cover/" + l + "/" + id + ".png", proceed);
+        if (png.rfind("\x89PNG", 0) == 0) return png;
+    }
+    return "";
+}
+
+Pictures fetch(const std::string &id, const std::function<bool()> &proceed) {
+    Pictures p;
+    if (id.size() != 6) return p;
+    std::string regions(1, id[3]);
+    for (char r : std::string("EPJK"))
+        if (r != id[3]) regions += r;
+    for (char r : regions) { // artwork is often only there for one region
+        const std::string folder = "https://raw.githubusercontent.com/UWUVCI-Prime/UWUVCI-Images/master/wii/" + id.substr(0, 3) +
+                                   r + id.substr(4) + "/";
+        p.icon = net::fetch(folder + "iconTex.png", proceed);
+        if (p.icon.empty()) continue;
+        p.tv = net::fetch(folder + "bootTvTex.png", proceed);
+        break;
+    }
+    return p;
+}
+
+std::vector<std::pair<std::string, std::string>> compose(const Pictures &p, const std::string &title) {
+    const Picture cover = load(p.cover);
+    Picture icon = load(p.icon), tv = load(p.tv);
+    if (icon) icon = resize(icon, 128, 128);
+    else if (cover) icon = fromCover(cover, 128, 128, {8, 8, 112, 112});
+    else {
+        icon = blank(384, 384, 0xFF123456); // drawn large, so long words fit
+        write(icon.get(), title, 24, 336, 192);
+        icon = resize(icon, 128, 128);
+    }
+    if (tv) tv = resize(tv, 1280, 720);
+    else {
+        tv = cover ? fromCover(cover, 1280, 720, {90, 90, 400, 540}) : blank(1280, 720, 0xFF123456);
+        write(tv.get(), title, cover ? 560 : 160, cover ? 640 : 960, 360);
+        SDL_Rect line{0, 708, 1280, 12};
+        SDL_FillRect(tv.get(), &line, 0xFF00B4F0);
+    }
+    return {{"iconTex.tga", tga(icon, 32)}, {"bootTvTex.tga", tga(tv, 24)}, {"bootDrcTex.tga", tga(resize(tv, 854, 480), 24)}};
+}
+} // namespace artwork

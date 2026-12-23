@@ -1,0 +1,16 @@
+# Closes the app in the middle of a conversion. Nothing may be left behind.
+until Some files cannot be used
+key A
+until Library
+key Y
+until Search
+type sports
+key PLUS
+until Library
+key A
+until Wii Sports
+key PLUS
+until Where should it be installed?
+key A
+until Converting
+quit
