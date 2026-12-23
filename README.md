@@ -18,8 +18,8 @@ to the Wii U Menu. The console does everything itself: no server, no PC and no p
 - For Wii games, a base Wii title — installed, downloaded from Nintendo, or dumped to `wiibeam/base`
 
 WiiBeam does not include games, base titles or console keys. Wii downloads come from Archive.org's public Redump
-collections using your own connection (and your own account when a collection asks for one); Wii U titles come from
-Nintendo's own servers using title keys you provide for titles you own.
+collections using your own connection (and your own account when a collection asks for one); Wii U titles come straight
+from Nintendo's own servers. Download only titles you own.
 
 ## Use
 
@@ -34,9 +34,9 @@ open: the HOME Menu is blocked while it works. If installing fails, the converte
 
 If no Wii title is installed, you can instead have WiiBeam download one. **Settings → Base title → Download a base from
 Nintendo (NUS)** fetches a Wii Virtual Console title you own straight from Nintendo's servers and unpacks it into
-`wiibeam/base`, so nothing has to be installed first. Enter its Title ID, and a title key only if the title has no
-public ticket; the key is sent only to Nintendo. The title's own disc data is skipped, so only the small base files are
-downloaded. You can also copy the `code`, `content` and `meta` folders of a title you dumped to `wiibeam/base` yourself.
+`wiibeam/base`, so nothing has to be installed first. Enter its Title ID; the title key is worked out from the ID, so
+no key is needed. The title's own disc data is skipped, so only the small base files are downloaded. You can also copy
+the `code`, `content` and `meta` folders of a title you dumped to `wiibeam/base` yourself.
 
 ### Games
 
@@ -53,6 +53,16 @@ SD card** shows the card's free space.
 
 The Wii U reads only FAT32 SD cards, which hold at most 4 GB per file, so extracted disc images are saved in parts
 (`.iso`, `.is1`, ...). A few Archive.org downloads are themselves a single file over 4 GB; those cannot be downloaded.
+
+### Wii U titles
+
+The **Wii U** tab is a catalog of Wii U titles. Pick one and it downloads straight from Nintendo's servers and installs
+to the Wii U Menu — no title key to find or enter, because WiiBeam works each title's key out from its Title ID. You
+choose the console or a USB drive first. Download only titles you own.
+
+The catalog is refreshed at build time from a public title list, and a `wiibeam/catalog.txt` you drop on the SD card
+adds to it (one title per line, `TITLEID|TITLEKEY|Name|Region|Genre|ArtID|Description`; only the Title ID is required).
+A title you add by hand from the tab, with its own key if you have one, is kept in `wiibeam/nus.txt`.
 
 ### Formats
 
@@ -72,8 +82,8 @@ are left out, which also skips the update partition. Reading, encryption on all 
 side by side. The package needs hashes of up to 256 MB of data that comes later, so that much is held in memory instead of
 going back and forth on the SD card.
 
-The encryption keys are read from the console, kept in memory and never saved or sent. Apart from downloading games on
-the Games page, the app only goes online for covers, menu artwork and descriptions, and works without them.
+The encryption keys are read from the console, kept in memory and never saved or sent. Apart from downloading games (the
+Games page and the Wii U tab), the app only goes online for covers, menu artwork and descriptions, and works without them.
 
 ## Development
 
@@ -99,7 +109,8 @@ preview/run.sh   # runs the app on your PC and saves screenshots
 ## Credits
 
 [wut](https://github.com/devkitPro/wut), [libmocha](https://github.com/wiiu-env/libmocha),
-[GameTDB](https://www.gametdb.com/) and [UWUVCI-Images](https://github.com/UWUVCI-Prime/UWUVCI-Images). The package layout
+[GameTDB](https://www.gametdb.com/) and [UWUVCI-Images](https://github.com/UWUVCI-Prime/UWUVCI-Images). The Wii U title
+list and the key-from-Title-ID scheme follow [NUSspli](https://github.com/V10lator/NUSspli). The package layout
 follows [NUSPacker](https://github.com/Maschell/nuspacker), RVZ support follows
 [Dolphin's documentation](https://github.com/dolphin-emu/dolphin/blob/master/docs/WiaAndRvz.md), and the firmware patches
 come from FIX94's [nfs2iso2nfs](https://github.com/FIX94/nfs2iso2nfs).
