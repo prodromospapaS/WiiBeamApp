@@ -24,7 +24,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.6.10";
+const std::string APP_VERSION = "0.6.11";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
 const std::string COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
@@ -349,6 +349,39 @@ void installPackage(const Package &p, bool usb) {
     trySaveSettings();
 }
 
+void shutdownApp(bool powerOff) {
+    // Quitting. The system waits for the screen to be handed back (ProcUIShutdown, done by SDL_Quit inside
+    // ui::shutdown), and the Wii U Menu cannot return until this process ends. So the screen goes first, and no
+    // step may wait without a time limit. Each step is logged so a stuck quit shows where on the next launch.
+    exitLog("start", true);
+    exitLog("freeing the screen");
+    const bool threadsStopped = ui::shutdown();
+    exitLog(threadsStopped ? "screen freed" : "screen freed, a cover download was left running");
+    exitLog("unmounting storage");
+    console::cleanup();
+    if (threadsStopped) { // a cover thread left running may still be using the network
+        exitLog("stopping the network");
+        net::cleanup();
+    }
+#ifdef __WIIU__
+    IMEnableAPD();
+#endif
+    if (powerOff) {
+        exitLog("powering off");
+#ifdef __WIIU__
+        const bool ok = OSShutdown();
+        exitLog(ok ? "done" : "shutdown refused");
+        if (ok) {
+            for (int i = 0; i < 50; i++) usleep(100000);
+        }
+#else
+        exitLog("done");
+#endif
+        return;
+    }
+    exitLog("done");
+}
+
 void finished(const std::string &text, const std::string &coverId) {
     if (!shutdownWhenDone) return ui::message("Installed", text);
     try {
@@ -362,10 +395,8 @@ void finished(const std::string &text, const std::string &coverId) {
     } catch (const Stopped &) {
         return;
     }
-#ifdef __WIIU__
-    OSShutdown();
-    while (ui::running()) SDL_Delay(100);
-#endif
+    shutdownApp(true);
+    std::exit(0);
 }
 
 // Builds the Wii U title for `game` (a disc image on the SD card) and installs it. The caller has already asked
@@ -798,22 +829,6 @@ int main() {
         if (r.tab != ui::NoTab) tab = r.tab;
     }
 
-    // Quitting. The system waits for the screen to be handed back (ProcUIShutdown, done by SDL_Quit inside
-    // ui::shutdown), and the Wii U Menu cannot return until this process ends. So the screen goes first, and no
-    // step may wait without a time limit. Each step is logged so a stuck quit shows where on the next launch.
-    exitLog("start", true);
-    exitLog("freeing the screen");
-    const bool threadsStopped = ui::shutdown();
-    exitLog(threadsStopped ? "screen freed" : "screen freed, a cover download was left running");
-    exitLog("unmounting storage");
-    console::cleanup();
-    if (threadsStopped) { // a cover thread left running may still be using the network
-        exitLog("stopping the network");
-        net::cleanup();
-    }
-#ifdef __WIIU__
-    IMEnableAPD();
-#endif
-    exitLog("done");
+    shutdownApp(false);
     return 0;
 }
