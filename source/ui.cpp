@@ -1193,11 +1193,11 @@ void drawStepBar(int cx, int y, int width, int activeStep) {
     }
 }
 
-void drawStatTile(SDL_Rect r, const char *label, const std::string &value, SDL_Color valueColor) {
+void drawStatTile(SDL_Rect r, const char *label, const std::string &value, SDL_Color valueColor, int valueFont = NORMAL) {
     fill(r, RAISED, 14);
     const int cx = r.x + r.w / 2;
     middle(label, cx, r.y + 30, SMALL, DIM, Center, r.w - 20);
-    middle(value.empty() ? "—" : value, cx, r.y + 72, NORMAL, valueColor, Center, r.w - 20);
+    middle(value.empty() ? "—" : value, cx, r.y + 72, valueFont, valueColor, Center, r.w - 20);
 }
 
 void report(const std::string &text, uint64_t done, uint64_t total, int step) {
@@ -1279,12 +1279,12 @@ void work(const std::string &title, const std::function<void()> &action, const s
         s.title(title);
         int x = W / 2, width = 900;
         if (!coverId.empty()) {
-            SDL_Rect cr{56, 134, 260, 364};
+            SDL_Rect pCard{366, 114, 862, 468};
+            fill(pCard, PANEL, 20);
+            SDL_Rect cr{56, pCard.y + (pCard.h - 364) / 2, 260, 364};
             fill(grow(cr, 18), PANEL, 20);
             fill(grow(cr, 4), RAISED, 12);
             drawCover(coverId, "", cr);
-            SDL_Rect pCard{366, 114, 862, 468};
-            fill(pCard, PANEL, 20);
             x = pCard.x + pCard.w / 2;
             width = pCard.w - 84;
         }
@@ -1292,34 +1292,34 @@ void work(const std::string &title, const std::function<void()> &action, const s
                                            "Step 3 of 4 · Converting the disc", "Step 4 of 4 · Installing to the console"};
         const bool rich = !det.heading.empty();
         if (rich) {
-            middle(det.heading, x, 160, LARGE, TEXT, Center, width);
+            middle(det.heading, x, 162, LARGE, TEXT, Center, width);
             if (activeStep >= 0 && activeStep < 4) {
                 drawStepBar(x, 224, width, activeStep);
                 middle(STEP_NAMES[activeStep], x, 282, SMALL, ACCENT, Center, width);
             }
-            const int barY = activeStep >= 0 ? 356 : 300;
+            const int barY = activeStep >= 0 ? 360 : 300;
             const std::string stageLabel = det.stage.empty() ? title : det.stage;
-            middle(stageLabel, x - width / 2, barY - 22, NORMAL, TEXT, Left, width - 120);
+            middle(stageLabel, x - width / 2, barY - 26, NORMAL, TEXT, Left, width - 120);
             if (total) {
                 const uint64_t pctVal = std::min(done, total) * 100 / total;
-                middle(std::to_string(pctVal) + "%", x + width / 2, barY - 24, LARGE, pctVal >= 100 ? GOOD : ACCENT, Right);
+                middle(std::to_string(pctVal) + "%", x + width / 2, barY - 28, LARGE, pctVal >= 100 ? GOOD : ACCENT, Right);
                 bar({x - width / 2, barY, width, 24}, (double) done / (double) total);
             } else {
                 spinner(x, barY + 4);
             }
             const int gap = 16;
-            const int tileW = (width - gap * 2) / 3;
-            const int tileY = barY + 54;
+            const int progW = 334, speedW = 212, etaW = width - progW - speedW - gap * 2;
+            const int tileY = barY + 56;
             const std::string progressVal = !det.amount.empty() ? det.amount
                                             : total             ? sizeText(done) + " / " + sizeText(total)
                                                                 : "—";
             const bool hasSpeed = !det.speed.empty() && det.speed != "—";
             const bool hasEta = !det.eta.empty() && det.eta != "—" && det.eta != "Measuring...";
-            drawStatTile({x - width / 2, tileY, tileW, 106}, "PROGRESS", progressVal, TEXT);
-            drawStatTile({x - width / 2 + tileW + gap, tileY, tileW, 106}, "SPEED", det.speed.empty() ? "—" : det.speed,
-                         hasSpeed ? ACCENT : DIM);
-            drawStatTile({x - width / 2 + (tileW + gap) * 2, tileY, tileW, 106}, "TIME LEFT",
-                         det.eta.empty() ? "—" : det.eta, hasEta ? TEXT : DIM);
+            drawStatTile({x - width / 2, tileY, progW, 106}, "PROGRESS", progressVal, TEXT, SMALL);
+            drawStatTile({x - width / 2 + progW + gap, tileY, speedW, 106}, "SPEED", det.speed.empty() ? "—" : det.speed,
+                         hasSpeed ? ACCENT : DIM, NORMAL);
+            drawStatTile({x - width / 2 + progW + gap + speedW + gap, tileY, etaW, 106}, "TIME LEFT",
+                         det.eta.empty() ? "—" : det.eta, hasEta ? TEXT : DIM, NORMAL);
         } else {
             int barY = activeStep >= 0 ? 334 : 292;
             if (activeStep >= 0 && activeStep < 4) {
