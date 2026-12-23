@@ -5,7 +5,10 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <sys/stat.h>
+#include <unistd.h>
+#include <vector>
 
 namespace {
 const std::string NUS_BASE = "https://ccs.cdn.wup.shop.nintendo.net/ccs/download/";
@@ -95,6 +98,167 @@ struct ContentInfo {
     uint16_t type;
     uint64_t size;
 };
+
+// -- Base title decryption (the inverse of package.cpp) ------------------------
+
+constexpr uint32_t UNIT = 0x8000, BLOCK = 0x10000, HASHES = 0x400, BLOCK_DATA = BLOCK - HASHES;
+
+struct Content {
+    uint32_t id;
+    uint16_t index;
+    uint16_t type;
+    uint64_t size; // the stored (encrypted) .app size
+};
+
+struct FileRec {
+    std::string path;    // such as "code/fw.img", relative to the title root
+    uint64_t off, size;  // byte offset within its content, and length
+    uint16_t content;    // which content holds it
+    bool nfs;            // the title's own embedded Wii disc, which a base does not need
+};
+
+bool fileExists(const std::string &p) {
+    struct stat st {};
+    return stat(p.c_str(), &st) == 0;
+}
+
+void makeParents(const std::string &file) {
+    for (size_t i = file.find('/', 1); i != std::string::npos; i = file.find('/', i + 1))
+        mkdir(file.substr(0, i).c_str(), 0777);
+}
+
+Key decryptTitleKey(const std::string &tik, uint64_t titleId, const Key &wiiuCommon) {
+    if (tik.size() < 0x1CF) throw Error("The base title's ticket is invalid.");
+    uint8_t iv[16]{};
+    put64(iv, titleId);
+    Key out{};
+    Aes(wiiuCommon.data()).decrypt(iv, reinterpret_cast<const uint8_t *>(tik.data()) + 0x1BF, out.data(), 16);
+    return out;
+}
+
+// Reads the file table (FST, the first content, once decrypted) into a flat list of files.
+std::vector<FileRec> parseFst(const std::string &fst) {
+    const auto *p = reinterpret_cast<const uint8_t *>(fst.data());
+    const size_t n = fst.size();
+    const auto bad = [] { throw Error("The base title's file table is invalid."); };
+    if (n < 0x20 || memcmp(p, "FST", 3) != 0) bad();
+    const uint32_t sections = be32(p + 8);
+    const size_t entriesAt = 0x20 + (size_t) sections * 0x20;
+    if (entriesAt + 16 > n) bad();
+    const uint8_t *entries = p + entriesAt;
+    const uint32_t total = be32(entries + 8); // the root entry holds the entry count
+    const size_t namesAt = entriesAt + (size_t) total * 16;
+    if (total == 0 || namesAt > n) bad();
+    const char *names = reinterpret_cast<const char *>(p + namesAt);
+    const size_t namesMax = n - namesAt;
+
+    std::vector<FileRec> out;
+    std::vector<std::pair<std::string, uint32_t>> dirs; // path prefix (trailing '/'), index just past the subtree
+    for (uint32_t i = 1; i < total; i++) {
+        while (!dirs.empty() && i >= dirs.back().second) dirs.pop_back();
+        const uint8_t *e = entries + (size_t) i * 16;
+        const uint8_t type = e[0];
+        const uint32_t nameOff = be32(e) & 0xFFFFFF;
+        if (nameOff >= namesMax) bad();
+        const std::string name(names + nameOff, strnlen(names + nameOff, namesMax - nameOff));
+        const std::string prefix = dirs.empty() ? "" : dirs.back().first;
+        if (type & 1) { // a folder: its second word is the first entry after it
+            dirs.push_back({prefix + name + "/", be32(e + 8)});
+        } else {
+            const bool nfs = name.size() > 4 && !name.compare(name.size() - 4, 4, ".nfs");
+            out.push_back({prefix + name, (uint64_t) be32(e + 4) << 5, be32(e + 8), be16(e + 14), nfs});
+        }
+    }
+    return out;
+}
+
+// Writes the wanted files out of one content's decrypted logical byte stream. `files` must be sorted by offset.
+struct FileWriter {
+    std::string base;
+    std::vector<const FileRec *> files;
+    size_t at = 0;
+    FILE *cur = nullptr;
+    FileWriter(std::string base, std::vector<const FileRec *> files) : base(std::move(base)), files(std::move(files)) {}
+    ~FileWriter() {
+        if (cur) fclose(cur);
+    }
+    bool done() const { return at >= files.size(); }
+    void open(const std::string &path) {
+        const std::string full = base + "/" + path;
+        makeParents(full);
+        cur = fopen(full.c_str(), "wb");
+        if (!cur) throw Error("The SD card could not be written.");
+    }
+    void feed(const uint8_t *data, uint64_t start, size_t len) {
+        const uint64_t end = start + len;
+        while (at < files.size()) {
+            const FileRec *f = files[at];
+            const uint64_t fs = f->off, fe = f->off + f->size;
+            if (fs >= end) break; // the next wanted file begins past this chunk
+            if (!cur) open(f->path);
+            const uint64_t a = std::max(start, fs), b = std::min(end, fe);
+            if (a < b && fwrite(data + (a - start), 1, (size_t) (b - a), cur) != (size_t) (b - a))
+                throw Error("The SD card is full or cannot be written.");
+            if (fe <= end) { // the file ends inside this chunk
+                fclose(cur);
+                cur = nullptr;
+                at++;
+            } else {
+                break; // it continues into the next chunk
+            }
+        }
+    }
+};
+
+// Streams a content's .app from `appPath`, decrypted, to `sink(data, logicalOffset, len)`. `more` returns false to
+// stop early once every wanted file is out.
+void decryptContent(const std::string &appPath, const Content &c, const Key &titleKey,
+                    const std::function<void(const uint8_t *, uint64_t, size_t)> &sink,
+                    const std::function<bool()> &more, const std::function<bool()> &proceed) {
+    FILE *f = fopen(appPath.c_str(), "rb");
+    if (!f) throw Error("The downloaded base title could not be read.");
+    struct Closer {
+        FILE *f;
+        ~Closer() { fclose(f); }
+    } closer{f};
+    const Aes aes(titleKey.data());
+    uint64_t logical = 0;
+    if (c.type & 0x0002) { // hashed: 0x10000 blocks of a 0x400 hash region then 0xFC00 of data
+        const uint32_t blocks = (uint32_t) (c.size / BLOCK);
+        std::vector<uint8_t> block(BLOCK);
+        for (uint32_t b = 0; b < blocks; b++) {
+            if (!proceed()) throw Stopped{};
+            if (fread(block.data(), 1, BLOCK, f) != BLOCK) throw Error("The downloaded base title is incomplete.");
+            uint8_t iv[16]{};
+            put16(iv, c.index);
+            aes.decrypt(iv, block.data(), block.data(), HASHES);
+            block[1] ^= (uint8_t) c.index; // undo the tweak the packer applies to the first hash of each group
+            uint8_t h0[16];
+            memcpy(h0, &block[(b % 16) * 20], 16);
+            aes.decrypt(h0, block.data() + HASHES, block.data() + HASHES, BLOCK_DATA);
+            sink(block.data() + HASHES, logical, BLOCK_DATA);
+            logical += BLOCK_DATA;
+            if (more && !more()) break;
+        }
+    } else { // plain: one AES-CBC chain over the whole content
+        std::vector<uint8_t> buf(UNIT);
+        uint8_t iv[16]{};
+        put16(iv, c.index);
+        for (uint64_t remaining = c.size; remaining;) {
+            if (!proceed()) throw Stopped{};
+            const size_t want = (size_t) std::min<uint64_t>(UNIT, remaining);
+            if (fread(buf.data(), 1, want, f) != want) throw Error("The downloaded base title is incomplete.");
+            uint8_t next[16];
+            memcpy(next, &buf[want - 16], 16); // the last cipher block chains into the next chunk
+            aes.decrypt(iv, buf.data(), buf.data(), want);
+            memcpy(iv, next, 16);
+            sink(buf.data(), logical, want);
+            logical += want;
+            remaining -= want;
+            if (more && !more()) break;
+        }
+    }
+}
 } // namespace
 
 namespace nus {
@@ -195,5 +359,84 @@ void fetchTitle(const Entry &entry, const std::string &outputFolder, const Key &
         }
     }
     progress("Downloaded", totalBytes, totalBytes);
+}
+
+void fetchBase(const Entry &entry, const std::string &baseFolder, const Key &wiiuCommon,
+               const std::function<void(const std::string &stage, uint64_t done, uint64_t total)> &progress,
+               const std::function<bool()> &proceed) {
+    if (!validTitleId(entry.titleId)) throw Error("Invalid Wii U Title ID.");
+    const std::string baseUrl = NUS_BASE + lower(entry.titleId) + "/";
+    progress("Reading base title", 0, 0);
+    const std::string tmd = net::fetch(baseUrl + "tmd", proceed);
+    if (tmd.size() < 0xB04) throw Error("This title was not found on NUS.");
+    const auto *tp = reinterpret_cast<const uint8_t *>(tmd.data());
+    const uint16_t count = be16(tp + 0x1DE);
+    if (count == 0 || tmd.size() < 0xB04 + (size_t) count * 0x30) throw Error("The TMD metadata from NUS is invalid.");
+    std::vector<Content> contents;
+    for (uint16_t i = 0; i < count; i++) {
+        const uint8_t *rec = tp + 0xB04 + i * 0x30;
+        contents.push_back({be32(rec), be16(rec + 4), be16(rec + 6), be64(rec + 8)});
+    }
+
+    std::string tik = net::fetch(baseUrl + "cetk", proceed);
+    if (tik.size() < 0x350) {
+        if (entry.titleKey.size() != 32)
+            throw Error("No public ticket on NUS for this base title. Add its 32-character title key in the Wii U tab.");
+        tik = makeTicket(parseIdHex(entry.titleId), parseKeyHex(entry.titleKey), wiiuCommon);
+    }
+    const Key titleKey = decryptTitleKey(tik, parseIdHex(entry.titleId), wiiuCommon);
+
+    auto idName = [](const Content &c) {
+        char s[12];
+        snprintf(s, sizeof s, "%08x", (unsigned) c.id);
+        return std::string(s);
+    };
+    const std::string tmpApp = baseFolder + "/download.app";
+
+    // The first content is the file table. Download and decrypt it to learn where every file lives.
+    std::string fstData;
+    net::download(baseUrl + idName(contents[0]), tmpApp, contents[0].size, {},
+                  [&](uint64_t done, uint64_t) { progress("Reading base title", done, contents[0].size); }, proceed);
+    decryptContent(tmpApp, contents[0], titleKey,
+                   [&](const uint8_t *data, uint64_t, size_t len) { fstData.append((const char *) data, len); }, nullptr,
+                   proceed);
+    unlink(tmpApp.c_str());
+    const std::vector<FileRec> files = parseFst(fstData);
+
+    // Group the files we keep (everything but the embedded .nfs disc) by the content that holds them, so a content
+    // that holds only the disc is never downloaded.
+    std::map<uint16_t, std::vector<const FileRec *>> wanted;
+    for (const auto &f : files)
+        if (!f.nfs) wanted[f.content].push_back(&f);
+    for (auto &[idx, v] : wanted)
+        std::sort(v.begin(), v.end(), [](const FileRec *a, const FileRec *b) { return a->off < b->off; });
+
+    auto contentByIndex = [&](uint16_t idx) -> const Content * {
+        for (const auto &c : contents)
+            if (c.index == idx) return &c;
+        return idx < contents.size() ? &contents[idx] : nullptr;
+    };
+
+    uint64_t total = 0;
+    for (auto &[idx, v] : wanted)
+        if (const Content *c = contentByIndex(idx)) total += c->size;
+    uint64_t finished = 0;
+    for (auto &[idx, v] : wanted) {
+        if (!proceed()) throw Stopped{};
+        const Content *c = contentByIndex(idx);
+        if (!c) continue;
+        net::download(baseUrl + idName(*c), tmpApp, c->size, {},
+                      [&](uint64_t done, uint64_t) { progress("Unpacking base title", finished + done, total); }, proceed);
+        FileWriter writer{baseFolder, v};
+        decryptContent(tmpApp, *c, titleKey,
+                       [&](const uint8_t *data, uint64_t off, size_t len) { writer.feed(data, off, len); },
+                       [&] { return !writer.done(); }, proceed);
+        unlink(tmpApp.c_str());
+        finished += c->size;
+        progress("Unpacking base title", finished, total);
+    }
+
+    if (!fileExists(baseFolder + "/code/fw.img") || !fileExists(baseFolder + "/code/htk.bin"))
+        throw Error("This is not a usable Wii base title (no fw.img/htk.bin). Choose a Wii Virtual Console title.");
 }
 } // namespace nus

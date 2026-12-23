@@ -25,7 +25,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.7.1";
+const std::string APP_VERSION = "0.7.2";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
 const std::string COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
@@ -504,22 +504,69 @@ bool autoPickBase() {
     return true;
 }
 
-bool chooseBase() {
-    const std::vector<console::Title> found = wiiTitles();
-    if (found.empty()) {
-        ui::message("Base title", "Converted games are built around a Wii title from your own console, but none is installed here.\n\n"
-                                  "Reinstall a Wii game you own from the eShop, or copy the code, content and meta folders of one you "
-                                  "dumped to wiibeam/base on the SD card.");
+// Downloads a Wii VC title from NUS and unpacks it into wiibeam/base, so no Wii game has to be installed first. The
+// title key is optional: titles with a public ticket on NUS need none, and the key is only ever sent to Nintendo.
+bool downloadBase() {
+    std::string tid, key;
+    if (!ui::keyboard("Base Title ID", "16 hex chars of a Wii Virtual Console title you own (e.g. 0005000010XXXXXX)", tid,
+                      16, "Next", false, true))
+        return false;
+    for (char &c : tid)
+        if (c >= 'a' && c <= 'f') c -= 32;
+    if (!nus::validTitleId(tid)) {
+        ui::message("Invalid Title ID", "Enter exactly 16 hexadecimal characters (0-9, A-F).");
         return false;
     }
+    if (!ui::keyboard("Title Key (optional)", "32 hex chars if NUS has no public ticket", key, 32, "Download", false, true))
+        return false;
+    for (char &c : key)
+        if (c >= 'a' && c <= 'f') c -= 32;
+    if (!nus::validTitleKey(key)) {
+        ui::message("Invalid Title Key", "Leave blank or enter exactly 32 hexadecimal characters (0-9, A-F).");
+        return false;
+    }
+    const nus::Entry entry{tid, key, tid, "", ""};
+    const bool ok = attempt("Base title", [&] {
+        HomeBlock home;
+        const console::Keys keys = console::keys();
+        console::removeFolder(OWN_BASE);
+        mkdir(HOME.c_str(), 0777);
+        if (mkdir(OWN_BASE.c_str(), 0777) != 0) throw Error("The SD card could not be written.");
+        try {
+            ui::work("Downloading base title", [&] {
+                nus::fetchBase(
+                    entry, OWN_BASE, keys.wiiu,
+                    [&](const std::string &stage, uint64_t done, uint64_t total) {
+                        const std::string amount = total ? sizeText(done) + " / " + sizeText(total) : stage;
+                        ui::reportProgress({"Base title", "Nintendo CDN", amount, "—", "—"}, done, total, 0);
+                    },
+                    [] { return !ui::cancelled(); });
+            }, "Stop");
+        } catch (...) {
+            console::removeFolder(OWN_BASE);
+            throw;
+        }
+    });
+    if (!ok) return false;
+    baseFolder = OWN_BASE;
+    baseName = "Downloaded (" + tid + ")";
+    trySaveSettings();
+    return true;
+}
+
+bool chooseBase() {
+    const std::vector<console::Title> found = wiiTitles();
     std::vector<ui::Choice> names;
     for (auto &t : found) {
         const std::string where = t.device == "USB" ? "USB storage" : t.device == "SD" ? "SD card" : "console memory";
         const std::string detail = t.injected ? "Injected title (not recommended) · " + where : "Official Wii VC · " + where;
         names.push_back({t.name, detail, -1, t.injected ? ui::Choice::Bad : ui::Choice::Good});
     }
-    const int at = ui::list("Pick an installed Wii title", names).index;
+    names.push_back({"Download a base from Nintendo (NUS)",
+                     "Enter a Wii Virtual Console title you own. No installed game needed.", -1, ui::Choice::Good});
+    const int at = ui::list(found.empty() ? "No installed Wii title found" : "Pick a base Wii title", names).index;
     if (at < 0) return false;
+    if ((size_t) at >= found.size()) return downloadBase();
     setBase(found[at]);
     return true;
 }

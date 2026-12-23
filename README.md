@@ -31,7 +31,11 @@ collections using your own connection, and your own account when a collection as
 You choose where to install before the conversion starts, so you can leave the console alone after that. Keep the app
 open: the HOME Menu is blocked while it works. If installing fails, the converted game stays on the **Ready** page.
 
-If no Wii title is installed, copy the `code`, `content` and `meta` folders of one you dumped to `wiibeam/base`.
+If no Wii title is installed, you can instead have WiiBeam download one. **Settings → Base title → Download a base from
+Nintendo (NUS)** fetches a Wii Virtual Console title you own straight from Nintendo's servers and unpacks it into
+`wiibeam/base`, so nothing has to be installed first. Enter its Title ID, and a title key only if the title has no
+public ticket; the key is sent only to Nintendo. The title's own disc data is skipped, so only the small base files are
+downloaded. You can also copy the `code`, `content` and `meta` folders of a title you dumped to `wiibeam/base` yourself.
 
 ### Games
 

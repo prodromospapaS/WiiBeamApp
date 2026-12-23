@@ -25,4 +25,11 @@ bool validTitleKey(const std::string &s);
 void fetchTitle(const Entry &entry, const std::string &outputFolder, const Key &wiiuCommon,
                 const std::function<void(const std::string &stage, uint64_t done, uint64_t total)> &progress,
                 const std::function<bool()> &proceed);
+
+// Downloads a Wii VC title from NUS and unpacks it, decrypted, into `baseFolder` as the code/content/meta tree a
+// base title needs (fw.img, htk.bin, app.xml, meta.xml, ...). The title's own embedded Wii disc (.nfs) is skipped,
+// so contents that hold only the disc are never downloaded. `baseFolder` must exist and be empty.
+void fetchBase(const Entry &entry, const std::string &baseFolder, const Key &wiiuCommon,
+               const std::function<void(const std::string &stage, uint64_t done, uint64_t total)> &progress,
+               const std::function<bool()> &proceed);
 } // namespace nus
