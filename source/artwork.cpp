@@ -125,10 +125,11 @@ std::vector<std::string> coverLanguages(const std::string &id) {
     return languages;
 }
 
-std::string fetchCoverFrom(const std::string &console, const std::string &id, const std::function<bool()> &proceed) {
+std::string fetchCoverFrom(const std::string &console, const std::string &folder, const std::string &id,
+                           const std::function<bool()> &proceed) {
     if (id.size() != 6) return "";
     for (auto &l : coverLanguages(id)) {
-        std::string png = net::fetch("https://art.gametdb.com/" + console + "/cover/" + l + "/" + id + ".png", proceed);
+        std::string png = net::fetch("https://art.gametdb.com/" + console + "/" + folder + "/" + l + "/" + id + ".png", proceed);
         if (png.rfind("\x89PNG", 0) == 0) return png;
     }
     return "";
@@ -137,11 +138,12 @@ std::string fetchCoverFrom(const std::string &console, const std::string &id, co
 
 namespace artwork {
 std::string fetchCover(const std::string &id, const std::function<bool()> &proceed) {
-    return fetchCoverFrom("wii", id, proceed);
+    return fetchCoverFrom("wii", "cover", id, proceed);
 }
 
 std::string fetchCoverWiiU(const std::string &id, const std::function<bool()> &proceed) {
-    return fetchCoverFrom("wiiu", id, proceed);
+    // GameTDB hosts no flat 2D box for Wii U, only the angled 3D box, under region folders US/EN/JA.
+    return fetchCoverFrom("wiiu", "cover3D", id, proceed);
 }
 
 Pictures fetch(const std::string &id, const std::function<bool()> &proceed) {

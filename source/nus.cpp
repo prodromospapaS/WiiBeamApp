@@ -311,6 +311,24 @@ bool saveList(const std::string &path, const std::vector<Entry> &entries) {
     return fclose(f) == 0;
 }
 
+uint64_t fetchSize(const std::string &titleId, const std::function<bool()> &proceed) {
+    if (!validTitleId(titleId)) return 0;
+    const std::string baseUrl = NUS_BASE + lower(titleId) + "/";
+    std::string tmd;
+    try {
+        tmd = net::fetch(baseUrl + "tmd", proceed);
+    } catch (...) {
+        return 0; // a missing title or a dropped connection just means no size to show
+    }
+    if (tmd.size() < 0xB04) return 0;
+    const auto *tp = reinterpret_cast<const uint8_t *>(tmd.data());
+    const uint16_t count = be16(tp + 0x1DE);
+    if (count == 0 || tmd.size() < 0xB04 + (size_t) count * 0x30) return 0;
+    uint64_t total = 0;
+    for (uint16_t i = 0; i < count; i++) total += be64(tp + 0xB04 + (size_t) i * 0x30 + 8);
+    return total;
+}
+
 void fetchTitle(const Entry &entry, const std::string &outputFolder, const Key &wiiuCommon,
                 const std::function<void(const std::string &stage, uint64_t done, uint64_t total)> &progress,
                 const std::function<bool()> &proceed) {

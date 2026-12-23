@@ -877,6 +877,7 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             if (state.favoritesOnly && state.favorites.find(favKey) == state.favorites.end()) continue;
             if (state.hideInstalled && !games[i].id.empty() && state.installed.find(games[i].id) != state.installed.end())
                 continue;
+            if (state.hideDemos && games[i].demo) continue;
             auto genres = split(games[i].genre);
             if (!state.genre.empty() && std::find(genres.begin(), genres.end(), state.genre) == genres.end()) continue;
             if (!state.region.empty() && gameRegion(games[i]) != state.region) continue;
@@ -921,6 +922,7 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             if (!state.search.empty()) filter += (filter.empty() ? "" : ", ") + std::string("\"") + state.search + "\"";
             if (!state.genre.empty()) filter += (filter.empty() ? "" : ", ") + state.genre;
             if (!state.region.empty()) filter += (filter.empty() ? "" : ", ") + state.region;
+            if (state.hideDemos) filter += (filter.empty() ? "" : ", ") + std::string("No demos");
             std::string count = std::to_string(shown.size()) + (shown.size() == 1 ? " game" : " games");
             middle(filter.empty() ? count : filter + ": " + count, W - 40, HEADER / 2, SMALL, filter.empty() ? DIM : ACCENT, Right, 560);
 
@@ -944,7 +946,7 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             s.end();
             if (out.index >= 0 || out.tab != NoTab) return out;
         }
-        if (clear) state.search.clear(), state.genre.clear(), state.region.clear(), state.favoritesOnly = false;
+        if (clear) state.search.clear(), state.genre.clear(), state.region.clear(), state.favoritesOnly = false, state.hideDemos = false;
         if (search) keyboard("Search", "Part of a game's title or ID. Leave it empty to show every game.", state.search, 40);
         if (region) {
             std::set<std::string> names;
@@ -963,19 +965,30 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             if (pick > 0) state.region = *std::next(names.begin(), pick - 1);
         }
         if (genre) {
+            bool anyDemo = false;
             std::set<std::string> names;
-            for (auto &g : games)
+            for (auto &g : games) {
+                if (g.demo) anyDemo = true;
                 for (auto &n : split(g.genre)) names.insert(n);
+            }
             std::vector<Choice> choices{{"All genres"}, {state.favoritesOnly ? "Favorites (active)" : "Favorites only"}};
-            int at = state.favoritesOnly ? 1 : 0;
+            int demoIdx = -1;
+            if (anyDemo) {
+                demoIdx = (int) choices.size();
+                choices.push_back({state.hideDemos ? "Show demos" : "Hide demos", "Hide demos, trials and event previews."});
+            }
+            const int genreStart = (int) choices.size();
+            int at = state.favoritesOnly ? 1 : 0, gi = 0;
             for (auto &n : names) {
-                if (!state.favoritesOnly && n == state.genre) at = (int) choices.size();
+                if (!state.favoritesOnly && n == state.genre) at = genreStart + gi;
                 choices.push_back({(char) SDL_toupper(n[0]) + n.substr(1)});
+                gi++;
             }
             int pick = list("Filter", choices, at).index;
             if (pick == 0) state.genre.clear(), state.favoritesOnly = false;
-            if (pick == 1) state.favoritesOnly = !state.favoritesOnly, state.genre.clear();
-            if (pick > 1) state.genre = *std::next(names.begin(), pick - 2), state.favoritesOnly = false;
+            else if (pick == 1) state.favoritesOnly = !state.favoritesOnly, state.genre.clear();
+            else if (pick == demoIdx) state.hideDemos = !state.hideDemos;
+            else if (pick >= genreStart) state.genre = *std::next(names.begin(), pick - genreStart), state.favoritesOnly = false;
         }
     }
     return {};
@@ -992,6 +1005,7 @@ static void drawPill(int x, int y, const std::string &labelText, SDL_Color bg, S
 GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes, int start,
                         bool isFavorite, bool isInstalled, uint64_t sdFreeBytes,
                         const std::string &players, const std::string &synopsis, bool remote, const std::string &variant) {
+    (void) sdFreeBytes; // free-space readout was removed from the page
     Screen s;
     int mode = std::clamp(start, 0, std::max(0, (int) modes.size() - 1));
     s.focus = 100; // primary action button
@@ -1071,12 +1085,6 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         fill(mainCard, PANEL, 20);
 
         text("Details", mainCard.x + 30, mainCard.y + 20, LARGE);
-        if (sdFreeBytes != UINT64_MAX) {
-            int pw = 0;
-            std::string sdTxt = "SD free: " + sizeText(sdFreeBytes);
-            int sw = textWidth(sdTxt, SMALL) + 24;
-            drawPill(mainCard.x + mainCard.w - 30 - sw, mainCard.y + 20, sdTxt, BAR, DIM, pw);
-        }
         fill({mainCard.x + 30, mainCard.y + 64, mainCard.w - 60, 2}, RAISED);
 
         // Genre + players subtitle

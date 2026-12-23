@@ -114,7 +114,8 @@ void saveSettings() {
                              "\nhide_installed=" + (library.hideInstalled ? "1" : "0") + "\nregion=" + library.region +
                              "\ngenre=" + library.genre + "\nfavorites=" + joined(library.favorites) +
                              "\ninstalled=" + joined(library.installed) + "\nkeep_downloads=" + (keepDownloads ? "1" : "0") +
-                             "\nwiiu_favorites=" + joined(wiiuLibrary.favorites) + "\nwiiu_installed=" + joined(wiiuLibrary.installed) + "\n";
+                             "\nwiiu_favorites=" + joined(wiiuLibrary.favorites) + "\nwiiu_installed=" + joined(wiiuLibrary.installed) +
+                             "\nwiiu_hide_demos=" + (wiiuLibrary.hideDemos ? "1" : "0") + "\n";
     if (!writeText(HOME + "/wiiu.txt", text)) throw Error("Settings could not be saved to the SD card.");
 }
 
@@ -148,6 +149,7 @@ void loadSettings() {
         else if (k == "keep_downloads") keepDownloads = v == "1";
         else if (k == "wiiu_favorites") wiiuLibrary.favorites = set();
         else if (k == "wiiu_installed") wiiuLibrary.installed = set();
+        else if (k == "wiiu_hide_demos") wiiuLibrary.hideDemos = v == "1";
     }
 }
 
@@ -822,6 +824,7 @@ ui::Result showWiiU() {
         for (const auto &e : entries) {
             ui::Game g{e.titleId, e.titleId, e.name, e.genre, "NUS", 0, e.region};
             if (!e.art.empty()) g.cover = "wiiu-" + e.art;
+            g.demo = e.titleId.rfind("00050002", 0) == 0;
             games.push_back(g);
         }
         wiiuState.hideInstalled = library.hideInstalled;
@@ -831,8 +834,16 @@ ui::Result showWiiU() {
         if ((size_t) r.index >= entries.size()) continue;
         const nus::Entry selected = entries[r.index];
         uint64_t sdFreeNow = sdFree();
+        static std::map<std::string, uint64_t> sizeCache;
+        uint64_t sizeNow = 0;
+        if (auto it = sizeCache.find(selected.titleId); it != sizeCache.end()) {
+            sizeNow = it->second;
+        } else {
+            ui::work("Size", [&] { sizeNow = nus::fetchSize(selected.titleId, [] { return !ui::cancelled(); }); }, "Stop");
+            sizeCache[selected.titleId] = sizeNow;
+        }
         while (ui::running()) {
-            ui::Game g{selected.titleId, selected.titleId, selected.name, selected.genre, "NUS", 0, selected.region};
+            ui::Game g{selected.titleId, selected.titleId, selected.name, selected.genre, "NUS", sizeNow, selected.region};
             if (!selected.art.empty()) g.cover = "wiiu-" + selected.art;
             const std::string detail = !selected.desc.empty() ? selected.desc
                                        : selected.titleKey.empty()

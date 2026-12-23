@@ -19,6 +19,8 @@ struct Entry {
 };
 
 std::vector<Entry> loadList(const std::string &path);
+// The total download size of a title in bytes (sum of the TMD's content sizes), or 0 if it cannot be determined.
+uint64_t fetchSize(const std::string &titleId, const std::function<bool()> &proceed);
 bool saveList(const std::string &path, const std::vector<Entry> &entries);
 bool validTitleId(const std::string &s);
 bool validTitleKey(const std::string &s);

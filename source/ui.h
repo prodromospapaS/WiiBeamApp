@@ -47,11 +47,13 @@ struct Game {
     uint64_t size = 0;
     std::string region; // set for online games; local games derive it from the id
     std::string cover;  // optional cover-art key; defaults to id (used for Wii U "wiiu-<GameTDB id>" box art)
+    bool demo = false;  // a demo/trial/event-preview title, hidden by the "Hide demos" filter
 };
 struct LibraryState { // remembered between visits
     std::string search, genre, region, focusKey;
     bool favoritesOnly = false;
     bool hideInstalled = false;
+    bool hideDemos = false;
     std::set<std::string> favorites;
     std::set<std::string> installed;
 };
