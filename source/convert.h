@@ -18,6 +18,7 @@ struct Conversion {
     std::string mode;   // key of a ControllerMode
     std::string base;   // folder with the code, content and meta folders of a Wii title
     std::string output; // an empty folder
+    std::string logPath; // optional diagnostic log path
     Key wiiCommon{}, wiiuCommon{};
     // Replacements for files in meta/, such as {"iconTex.tga", data}
     std::vector<std::pair<std::string, std::string>> artwork;

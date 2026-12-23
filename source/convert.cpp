@@ -446,6 +446,22 @@ void convert(const Conversion &c) {
     info.version = (uint16_t) hexTag(app, "title_version");
     Packager package(std::move(files), info, c.wiiuCommon);
     const uint64_t total = package.size();
+    if (!c.logPath.empty()) {
+        if (FILE *lf = fopen(c.logPath.c_str(), "w")) {
+            fprintf(lf, "base=%s\ndisc=%s\ndisc_id=%s\ntitle=%s\nmode=%s\n", c.base.c_str(), c.disc.c_str(),
+                    disc->id.c_str(), c.title.c_str(), c.mode.c_str());
+            fprintf(lf, "tmd_size=%u\ngame_size=%llu\npackage_size=%llu\n", (unsigned) tmdSize,
+                    (unsigned long long) game.size, (unsigned long long) total);
+            fprintf(lf, "title_id=%016llX\nos_version=%016llX\napp_type=%08X\ngroup_id=%04X\nversion=%u\n",
+                    (unsigned long long) info.titleId, (unsigned long long) info.osVersion, (unsigned) info.appType,
+                    (unsigned) info.groupId, (unsigned) info.version);
+            fprintf(lf, "base_files=%zu\n", base.size());
+            for (const auto &[p, sz] : base) fprintf(lf, "  %s (%llu)\n", p.c_str(), (unsigned long long) sz);
+            fprintf(lf, "artwork=%zu\n", c.artwork.size());
+            for (const auto &[nm, dt] : c.artwork) fprintf(lf, "  meta/%s (%zu)\n", nm.c_str(), dt.size());
+            fclose(lf);
+        }
+    }
     if (c.planned) c.planned(total);
     package.write(c.output, pool, [&](uint64_t done) { return !c.progress || c.progress(done, total); });
 }

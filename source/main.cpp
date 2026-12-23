@@ -24,7 +24,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.6.12";
+const std::string APP_VERSION = "0.6.13";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
 const std::string COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
@@ -419,6 +419,7 @@ void convertAndInstall(const ui::Game &game, const std::string &mode, bool usb) 
     c.mode = mode;
     c.base = baseFolder;
     c.output = packageFolder(game.id);
+    c.logPath = HOME + "/last-install.log";
     c.artwork = artwork::compose(pictures, game.title);
     const console::Keys keys = console::keys();
     c.wiiCommon = keys.wii;
