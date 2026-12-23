@@ -24,7 +24,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.6.9";
+const std::string APP_VERSION = "0.6.10";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
 const std::string COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
@@ -341,7 +341,7 @@ struct HomeBlock {
 void installPackage(const Package &p, bool usb) {
     HomeBlock home;
     ui::work("Installing", [&] {
-        ui::reportProgress({p.name, "Installing to the console", "", "—", "—"}, 0, 0, 3);
+        ui::reportProgress({p.name, "Writing...", "", usb ? "USB" : "Console", "—"}, 0, 0, 4);
         console::install(PACKAGES + "/" + p.id, usb, p.name);
         removePackage(p.id);
     }, "", p.id);
@@ -373,7 +373,7 @@ void finished(const std::string &text, const std::string &coverId) {
 void convertAndInstall(const ui::Game &game, const std::string &mode, bool usb) {
     artwork::Pictures pictures;
     ui::work("Preparing", [&] {
-        ui::reportProgress({game.title, "Getting artwork", "Cover & banner", "—", "—"}, 0, 0, 1);
+        ui::reportProgress({game.title, usb ? "USB" : "Console", "Artwork & banner", "Fetching...", "—"}, 0, 0, 2);
         try {
             pictures = artwork::fetch(game.id, [] { return !ui::cancelled(); });
             if (pictures.icon.empty() || pictures.tv.empty()) pictures.cover = cachedCover(game.id);
@@ -412,9 +412,9 @@ void convertAndInstall(const ui::Game &game, const std::string &mode, bool usb) 
             since = now;
             before = done;
         }
-        ui::reportProgress({game.title, "Converting the disc", sizeText(done) + " / " + sizeText(total),
+        ui::reportProgress({game.title, "Wii U package", sizeText(done) + " / " + sizeText(total),
                             speed ? speedText(speed) : "—", speed ? timeText((total - done) / speed) : "Measuring..."},
-                           done, total, 2);
+                           done, total, 3);
         return !ui::cancelled();
     };
     mkdir((SD + PACKAGES).c_str(), 0777);
@@ -422,7 +422,7 @@ void convertAndInstall(const ui::Game &game, const std::string &mode, bool usb) 
     if (mkdir(c.output.c_str(), 0777) != 0) throw Error("The SD card is full or cannot be written.");
     try {
         ui::work("Converting", [&] {
-            ui::reportProgress({game.title, "Reading the disc", "Starting...", "—", "Measuring..."}, 0, 0, 2);
+            ui::reportProgress({game.title, "Wii U package", "Reading disc...", "—", "Measuring..."}, 0, 0, 3);
             convert(c);
         }, "Stop", game.id);
         if (!writeText(packageNote(game.id), game.title + "\n" + std::to_string(size) + "\n"))
@@ -530,11 +530,14 @@ void downloadAndInstall(const archive::Disc &d, const std::string &mode) {
                                 since = now;
                                 before = done;
                             }
+                            const bool extracting = label == "Extracting";
+                            const int step = extracting ? 1 : 0;
+                            const std::string thirdCol = extracting ? "Unpacking" : "Archive.org";
                             const std::string amount = total ? sizeText(done) + " / " + sizeText(total) : sizeText(done);
                             const std::string eta =
                                 (speed && total > done) ? timeText((total - done) / speed) : "Measuring...";
-                            ui::reportProgress({d.cleanTitle, label, amount, speed ? speedText(speed) : "—", eta}, done,
-                                               total, 0);
+                            ui::reportProgress({d.cleanTitle, thirdCol, amount, speed ? speedText(speed) : "—", eta}, done,
+                                               total, step);
                         },
                         [] { return !ui::cancelled(); });
                 }, "Stop", d.gameId);

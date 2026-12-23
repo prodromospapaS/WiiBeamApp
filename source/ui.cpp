@@ -197,17 +197,17 @@ SDL_Rect middle(const std::string &s, int x, int y, int size, SDL_Color c = TEXT
     return text(s, x, y - label(s, size, c, width, false).h / 2, size, c, align, width);
 }
 
-void bar(SDL_Rect r, double part) {
+void bar(SDL_Rect r, double part, SDL_Color col = ACCENT) {
     fill(r, TRACK, r.h / 2);
     int w = (int) (r.w * std::clamp(part, 0.0, 1.0));
-    if (w > 0) fill({r.x, r.y, std::max(w, r.h), r.h}, ACCENT, r.h / 2);
+    if (w > 0) fill({r.x, r.y, std::max(w, r.h), r.h}, col, r.h / 2);
 }
 
-void spinner(int x, int y) {
+void spinner(int x, int y, SDL_Color col = ACCENT) {
     for (int i = 0; i < 8; i++) {
         double a = i * M_PI / 4;
         int age = (int) ((SDL_GetTicks() / 90 + 8 - i) % 8);
-        SDL_Color c = age == 0 ? ACCENT : age < 3 ? DIM : RAISED;
+        SDL_Color c = age == 0 ? col : age < 3 ? DIM : RAISED;
         fill({x + (int) (cos(-a) * 30) - 7, y + (int) (sin(-a) * 30) - 7, 14, 14}, c, 7);
     }
 }
@@ -1168,16 +1168,35 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
     return {-1, false, false, false};
 }
 
+struct StepStyle {
+    const char *label;
+    const char *col1;
+    const char *col2;
+    const char *col3;
+    SDL_Color accent;
+};
+
+const StepStyle &stepStyle(int step) {
+    static const StepStyle STYLES[5] = {
+        {"Download", "TRANSFERRED", "SPEED", "SOURCE", rgb(0x00B4F0)}, // cyan
+        {"Extract", "EXTRACTED", "RATE", "OPERATION", rgb(0xF5B942)}, // amber
+        {"Prepare", "TASK", "STATUS", "TARGET", rgb(0xA78BFA)},       // violet
+        {"Convert", "PROCESSED", "RATE", "OUTPUT", rgb(0x2DD4BF)},    // teal
+        {"Install", "INSTALLED", "TARGET", "STATUS", rgb(0x74DE92)},  // green
+    };
+    return STYLES[std::clamp(step, 0, 4)];
+}
+
 void drawStepRail(int x, int y, int width, int activeStep) {
-    static const char *STEPS[] = {"Download", "Prepare", "Convert", "Install"};
-    constexpr int N = 4, gap = 12;
+    constexpr int N = 5, gap = 10;
     const int segW = (width - gap * (N - 1)) / N;
     for (int i = 0; i < N; i++) {
         const int sx = x + i * (segW + gap);
-        SDL_Color segCol = i < activeStep ? GOOD : (i == activeStep ? ACCENT : TRACK);
+        const StepStyle &st = stepStyle(i);
+        SDL_Color segCol = i < activeStep ? GOOD : (i == activeStep ? st.accent : TRACK);
         fill({sx, y, segW, 6}, segCol, 3);
         SDL_Color tc = i < activeStep ? GOOD : (i == activeStep ? TEXT : DIM);
-        middle(STEPS[i], sx, y + 26, SMALL, tc, Left, segW);
+        middle(st.label, sx, y + 26, SMALL, tc, Left, segW);
     }
 }
 
@@ -1275,11 +1294,15 @@ void work(const std::string &title, const std::function<void()> &action, const s
                 fill(grow(cr, 3), RAISED, 12);
                 drawCover(coverId, "", cr);
             }
-            if (activeStep >= 0 && activeStep < 4) {
-                middle("STEP " + std::to_string(activeStep + 1) + " OF 4", left, 196, SMALL, ACCENT, Left, colW);
+            const bool stepped = activeStep >= 0 && activeStep < 5;
+            const StepStyle &st = stepStyle(stepped ? activeStep : 0);
+            const SDL_Color stageCol = stepped ? st.accent : ACCENT;
+            if (stepped) {
+                middle("STEP " + std::to_string(activeStep + 1) + " OF 5  ·  " + st.label, left, 196, SMALL, stageCol,
+                       Left, colW);
             }
             middle(det.heading, left, 242, LARGE, TEXT, Left, colW);
-            if (activeStep >= 0 && activeStep < 4) {
+            if (stepped) {
                 drawStepRail(left, 294, colW, activeStep);
             }
             const int barY = 442;
@@ -1291,9 +1314,9 @@ void work(const std::string &title, const std::function<void()> &action, const s
                     const std::string etaLabel = det.eta == "Measuring..." ? det.eta : det.eta + " left";
                     middle(etaLabel, left + colW, barY - 26, NORMAL, DIM, Right);
                 }
-                bar({left, barY, colW, 16}, (double) done / (double) total);
+                bar({left, barY, colW, 16}, (double) done / (double) total, stageCol);
             } else {
-                spinner(left + 20, barY + 6);
+                spinner(left + 20, barY + 6, stageCol);
                 middle(det.stage.empty() ? "One moment..." : det.stage, left + 56, barY + 6, NORMAL, DIM, Left, colW - 60);
             }
             fill({left, 492, colW, 2}, RAISED, 1);
@@ -1302,9 +1325,10 @@ void work(const std::string &title, const std::function<void()> &action, const s
                                                                 : "—";
             const bool hasSpeed = !det.speed.empty() && det.speed != "—";
             const std::string statusVal = det.stage.empty() ? title : det.stage;
-            drawStatColumn(left, 520, 360, "TRANSFERRED", progressVal, TEXT, NORMAL);
-            drawStatColumn(left + 384, 520, 200, "SPEED", det.speed.empty() ? "—" : det.speed, hasSpeed ? ACCENT : DIM, NORMAL);
-            drawStatColumn(left + 608, 520, 210, "STATUS", statusVal, TEXT, NORMAL);
+            drawStatColumn(left, 520, 360, st.col1, progressVal, TEXT, NORMAL);
+            drawStatColumn(left + 384, 520, 200, st.col2, det.speed.empty() ? "—" : det.speed, hasSpeed ? stageCol : DIM,
+                           NORMAL);
+            drawStatColumn(left + 608, 520, 210, st.col3, statusVal, TEXT, NORMAL);
             x = left + colW / 2;
         } else {
             if (!coverId.empty()) {
@@ -1315,7 +1339,7 @@ void work(const std::string &title, const std::function<void()> &action, const s
                 width = 818;
             }
             int barY = activeStep >= 0 ? 334 : 292;
-            if (activeStep >= 0 && activeStep < 4) {
+            if (activeStep >= 0 && activeStep < 5) {
                 drawStepRail(x - width / 2, 224, width, activeStep);
             }
             if (total) {
