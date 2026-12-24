@@ -17,7 +17,16 @@ std::vector<Title> wiiTitles() {
             {base, "Another Wii Title", "NAND", true, "/vol/storage_mlc01/usr/title/00050002/43883200", 0x0005000243883200ULL, "Wii Inject"}};
 }
 
-std::vector<Title> installedTitles() { return wiiTitles(); }
+std::vector<Title> installedTitles() {
+    std::string base = getenv("PREVIEW_BASE");
+    auto t = wiiTitles();
+    // A Wii U game (in the catalog, so it has box art) with an update and DLC, to show grouping on the Installed tab.
+    t.push_back({base, "Mario Kart 8", "USB", false, "/vol/storage_usb01/usr/title/00050000/1010ec00", 0x000500001010EC00ULL, "Wii U"});
+    t.push_back({base, "Mario Kart 8", "USB", false, "/vol/storage_usb01/usr/title/0005000e/1010ec00", 0x0005000E1010EC00ULL, "Update"});
+    t.push_back({base, "Mario Kart 8", "USB", false, "/vol/storage_usb01/usr/title/0005000c/1010ec00", 0x0005000C1010EC00ULL, "DLC"});
+    t.push_back({base, "Splatoon", "NAND", false, "/vol/storage_mlc01/usr/title/00050000/10176900", 0x0005000010176900ULL, "Wii U"});
+    return t;
+}
 void uninstallTitle(const Title &) {}
 
 Keys keys() { return {}; }

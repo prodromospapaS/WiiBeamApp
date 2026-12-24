@@ -1,27 +1,27 @@
-# Walks the whole UI: welcome, base-title pick, the Games catalog, Ready, and Settings (Keep downloaded games, SD card).
-until Welcome to WiiBeam
-shot 01-welcome
-key A
-until Pick an installed Wii title
-shot 02-base
-key A
-wait 25000
-shot 10-games
+# Walks the whole UI across its tabs: the Wii catalog, the Wii U catalog, Installed, Ready and Settings.
+# The single official Wii title is auto-picked as the base, so the app opens straight on the Wii tab.
+until Wii
+wait 22000
+shot 10-wii
+key R
+until Wii U
+wait 15000
+shot 11-wiiu
+key R
+until Installed
+wait 8000
+shot 12-installed
 key R
 until Ready
-shot 11-ready-empty
+shot 13-ready
 key R
 until Settings
-shot 12-settings
+shot 14-settings
 key DOWN
 key DOWN
 key DOWN
 key DOWN
 key A
 wait 300
-shot 13-settings-keep-on
-key DOWN
-key DOWN
-wait 300
-shot 14-settings-sd-card
+shot 15-settings-keep-on
 quit

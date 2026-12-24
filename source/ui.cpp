@@ -922,7 +922,6 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             if (!state.search.empty()) filter += (filter.empty() ? "" : ", ") + std::string("\"") + state.search + "\"";
             if (!state.genre.empty()) filter += (filter.empty() ? "" : ", ") + state.genre;
             if (!state.region.empty()) filter += (filter.empty() ? "" : ", ") + state.region;
-            if (state.hideDemos) filter += (filter.empty() ? "" : ", ") + std::string("No demos");
             std::string count = std::to_string(shown.size()) + (shown.size() == 1 ? " game" : " games");
             middle(filter.empty() ? count : filter + ": " + count, W - 40, HEADER / 2, SMALL, filter.empty() ? DIM : ACCENT, Right, 560);
 
@@ -1011,6 +1010,13 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
     s.focus = 100; // primary action button
 
     std::string cleanSyn = synopsis;
+    { // decode the handful of HTML entities GameTDB leaves in synopses (e.g. "Mario &amp; Sonic")
+        auto sub = [&](const std::string &from, const std::string &to) {
+            for (size_t p = 0; (p = cleanSyn.find(from, p)) != std::string::npos; p += to.size()) cleanSyn.replace(p, from.size(), to);
+        };
+        sub("&lt;", "<"), sub("&gt;", ">"), sub("&quot;", "\""), sub("&#039;", "'"), sub("&#39;", "'");
+        sub("&apos;", "'"), sub("&nbsp;", " "), sub("&amp;", "&"); // &amp; last, so "&amp;lt;" is not double-decoded
+    }
     std::string synLow = lower(cleanSyn);
     if (synLow.find("games database") != std::string::npos || synLow.find("gametdb") != std::string::npos) {
         cleanSyn.clear();
@@ -1150,7 +1156,10 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
             fill(r, s.focus == id ? RAISED : BAR, 12);
             middle(lbl, r.x + 20, r.y + r.h / 2, SMALL, DIM, Left);
             int valMaxW = r.w - 220;
-            middle(val + "  ▾", r.x + r.w - 20, r.y + r.h / 2, NORMAL, valColor, Right, valMaxW);
+            int triX = r.x + r.w - 28, triY = r.y + r.h / 2;
+            middle(val, triX - 20, triY, NORMAL, valColor, Right, valMaxW);
+            SDL_SetRenderDrawColor(renderer, valColor.r, valColor.g, valColor.b, 255); // a drawn caret, since the font has no ▾
+            for (int i = 0; i <= 5; i++) SDL_RenderDrawLine(renderer, triX - (5 - i), triY - 2 + i, triX + (5 - i), triY - 2 + i);
             cy += selRowH + selGap;
             return hit;
         };

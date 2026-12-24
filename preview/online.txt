@@ -1,28 +1,24 @@
-# Browses the Games (Archive.org) page: loads the live catalog, searches, opens a game and the region filter.
-until Welcome to WiiBeam
-key A
-until Pick an installed Wii title
-key A
+# Browses the Wii catalog (Archive.org): loads the live catalog, searches, opens a game and the region filter.
+until Wii
 wait 20000
-until Games
-shot 40-games
+shot 40-wii
 key Y
 until Search
 type mario
 key PLUS
-until Games
+until Wii
 wait 2500
-shot 41-games-search
+shot 41-wii-search
 key A
 wait 2000
-shot 42-games-game
+shot 42-wii-game
 key B
-wait 500
+until Wii
 key MINUS
 until Region
-shot 43-games-region
+shot 43-wii-region
 key B
-until Games
+until Wii
 wait 300
-shot 44-games-again
+shot 44-wii-again
 quit

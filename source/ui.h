@@ -53,7 +53,7 @@ struct LibraryState { // remembered between visits
     std::string search, genre, region, focusKey;
     bool favoritesOnly = false;
     bool hideInstalled = false;
-    bool hideDemos = false;
+    bool hideDemos = true; // demos, trials and event previews are hidden until the user chooses to show them
     std::set<std::string> favorites;
     std::set<std::string> installed;
 };

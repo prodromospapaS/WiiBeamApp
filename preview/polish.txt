@@ -1,0 +1,27 @@
+# Captures the Wii U and Installed tabs (and a game page on each) for the UX polish pass.
+# The preview auto-picks the single official Wii title as the base, so it opens straight on the Wii tab.
+until Wii
+wait 20000
+shot 20-wii-games
+key A
+wait 3000
+shot 21-wii-game
+key B
+until Wii
+key R
+until Wii U
+wait 16000
+shot 22-wiiu
+key A
+wait 5000
+shot 23-wiiu-game
+key B
+until Wii U
+key R
+until Installed
+wait 10000
+shot 24-installed
+key A
+wait 1500
+shot 25-installed-actions
+quit

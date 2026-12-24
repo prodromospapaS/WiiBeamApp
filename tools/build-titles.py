@@ -121,8 +121,19 @@ def _rm(path):
         os.remove(path)
 
 
+REGION_PAREN = re.compile(
+    r"\s*\((USA|EUR|JPN|EN|FR|DE|ES|IT|JA|NL|PT|RU|KO|ZH|AUS|KOR|TWN)[^)]*\)\s*")
+
+
+def game_code(art):
+    # The game ignoring its region letter (id[3]), so regional variants compare equal.
+    return art[:3] + art[4:] if len(art) >= 4 else art
+
+
 def index_gametdb(xml):
-    # norm(title) -> list of {letter, art, syn, genre, title}
+    # norm(any known name for the game) -> list of {letter, art, syn, genre, title}.
+    # Indexing every locale title and the name attribute (not just the EN title) lets many
+    # more napi titles match, Japanese ones included.
     index = {}
     for block in GAME_BLOCK.finditer(xml):
         b = block.group(0)
@@ -137,26 +148,45 @@ def index_gametdb(xml):
             genre = mg.group(1).split(",")[0].strip().title()
         locales = re.findall(r'<locale lang="([^"]+)">(.*?)</locale>', b, re.S)
         inner = next((v for lang, v in locales if lang.upper() == "EN"), locales[0][1] if locales else "")
+        names = []  # every name this game is known by, English title preferred for display
         mt = re.search(r"<title>([^<]*)</title>", inner)
-        title = mt.group(1).strip() if mt else ""
-        if not title:
-            ma = re.search(r'<game name="([^"]*)"', b)
-            title = re.sub(r"\s*\([^)]*\)\s*$", "", ma.group(1)).strip() if ma else ""
-        if not title:
+        if mt and mt.group(1).strip():
+            names.append(mt.group(1).strip())
+        for _lang, loc in locales:
+            lt = re.search(r"<title>([^<]*)</title>", loc)
+            if lt and lt.group(1).strip():
+                names.append(lt.group(1).strip())
+        ma = re.search(r'<game name="([^"]*)"', b)
+        if ma:
+            names.append(REGION_PAREN.sub(" ", ma.group(1)).strip())
+        names = [n for n in dict.fromkeys(names) if n]
+        if not names:
             continue
         ms = re.search(r"<synopsis>(.*?)</synopsis>", inner, re.S)
         syn = clean_field(ms.group(1)) if ms else ""
-        index.setdefault(norm(title), []).append(
-            {"letter": letter, "art": art, "syn": syn, "genre": genre, "title": title})
+        cand = {"letter": letter, "art": art, "syn": syn, "genre": genre, "title": names[0]}
+        for nm in names:
+            k = norm(nm)
+            if k:
+                index.setdefault(k, []).append(cand)
     return index
 
 
 def match(index, name, region):
-    cands = index.get(norm(name))
-    if not cands:
-        return None
     want = region_letter(region)
-    return next((c for c in cands if c["letter"] == want), cands[0])
+    cands = index.get(norm(name))
+    if cands:
+        return next((c for c in cands if c["letter"] == want), cands[0])
+    # Fall back to an unambiguous prefix match (a dropped subtitle, e.g. napi "Disney Epic
+    # Mickey 2" vs GameTDB "Disney Epic Mickey 2: The Power of Two"). Only when every hit is
+    # the same game (one game code, region aside), so we never pick a wrong sequel or title.
+    n = norm(name)
+    if len(n) >= 9:
+        hits = [c for k, cl in index.items()
+                if len(k) >= 9 and (k.startswith(n) or n.startswith(k)) for c in cl]
+        if hits and len({game_code(c["art"]) for c in hits}) == 1:
+            return next((c for c in hits if c["letter"] == want), hits[0])
+    return None
 
 
 def main():
@@ -187,6 +217,9 @@ def main():
             continue
         name = unescape(m.group(1))
         if not name:
+            continue
+        # Drop entries that are not games: the system update discs, and one-character junk names.
+        if "system update" in name.lower() or len(norm(name)) <= 1:
             continue
         seen.add(tid_hex)
         region = region_of(m.group(3))
