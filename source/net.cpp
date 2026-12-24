@@ -1,4 +1,5 @@
 #include "net.h"
+#include "pool.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -15,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <netinet/tcp.h>
 #include <string>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -22,7 +24,10 @@
 #include <unistd.h>
 #include <vector>
 #ifdef __WIIU__
+#include <coreinit/memdefaultheap.h>
 #include <nn/ac.h>
+#include <nn/nets2/somemopt.h>
+#include <nsysnet/_socket.h>
 #endif
 
 namespace {
@@ -31,18 +36,85 @@ std::string certificates;
 std::vector<CURL *> idle;
 std::mutex idleLock;
 constexpr size_t MAX_REPLY = 8 * 1024 * 1024;
-constexpr uint64_t PARALLEL_MIN_SIZE = 16 * 1024 * 1024;
+constexpr uint64_t PARALLEL_MIN_SIZE = 2 * 1024 * 1024; // match NUSspli: parallelize files >= 2 MB
 constexpr size_t CHUNK = 256 * 1024;
 
-// Without these the console's network code stalls at about 0.23 MB/s.
+#ifdef __WIIU__
+// CafeOS backs socket buffers from a tiny default pool that silently clamps SO_RCVBUF.
+// Donating 3 MB (the maximum somemopt() accepts) and setting SO_RUSRBUF on each socket lets
+// the stack actually grant 256 KB receive windows.
+constexpr size_t SOCKET_POOL_SIZE = 0x300000;
+constexpr int SOCKET_RCVBUF = 256 * 1024;
+constexpr int SOCKET_RCVBUF_FALLBACK = 64 * 1024;
+std::thread socketPoolThread;
+std::atomic<bool> socketPoolDonated{false};
+std::atomic<bool> socketPoolStarted{false};
+std::atomic<bool> socketPoolWaited{false};
+std::mutex socketPoolMutex;
+
+void initSocketPool() {
+    if (socketPoolStarted.exchange(true)) return;
+    socketPoolThread = std::thread([] {
+        background(24);
+        try {
+            int ret = -1;
+            void *pool = MEMAllocFromDefaultHeapEx(SOCKET_POOL_SIZE, 0x40);
+            if (pool) {
+                // Blocks until socket_lib_finish() runs during cleanup().
+                ret = somemopt(SOMEMOPT_REQUEST_INIT, pool, SOCKET_POOL_SIZE, SOMEMOPT_FLAGS_NONE);
+                MEMFreeToDefaultHeap(pool);
+            }
+            if (ret < 0) somemopt(SOMEMOPT_REQUEST_CANCEL_WAIT, nullptr, 0, SOMEMOPT_FLAGS_NONE);
+        } catch (...) {
+            somemopt(SOMEMOPT_REQUEST_CANCEL_WAIT, nullptr, 0, SOMEMOPT_FLAGS_NONE);
+        }
+    });
+}
+
+// Wait for the async somemopt donation lazily before a large download, never blocking app startup.
+void ensureSocketPoolReady() {
+    if (socketPoolWaited.load()) return;
+    std::lock_guard guard(socketPoolMutex);
+    if (socketPoolWaited.load() || !socketPoolStarted.load()) return;
+    const int used = somemopt(SOMEMOPT_REQUEST_WAIT_FOR_INIT, nullptr, 0, SOMEMOPT_FLAGS_NONE);
+    socketPoolDonated = used > 0;
+    socketPoolWaited = true;
+}
+
+void releaseSocketPool() {
+    if (!socketPoolStarted.load()) return;
+    if (socketPoolThread.joinable()) {
+        socket_lib_finish();
+        socket_lib_init();
+        socketPoolThread.join();
+    }
+    socketPoolDonated = false;
+    socketPoolStarted = false;
+    socketPoolWaited = false;
+}
+#endif
+
+// Without these (plus the somemopt pool above) the console's network code stalls at ~0.23-0.3 MB/s.
 int tuneSocket(void *, [[maybe_unused]] curl_socket_t fd, curlsocktype) {
 #ifdef __WIIU__
     int one = 1;
-    int receive = 256 * 1024;
+    int sendBuf = SOCKET_RCVBUF_FALLBACK;
+    int receive = SOCKET_RCVBUF;
     setsockopt(fd, SOL_SOCKET, SO_WINSCALE, &one, sizeof one);
     setsockopt(fd, SOL_SOCKET, SO_TCPSACK, &one, sizeof one);
     setsockopt(fd, SOL_SOCKET, SO_NOSLOWSTART, &one, sizeof one);
-    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive, sizeof receive);
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sendBuf, sizeof sendBuf);
+    if (socketPoolDonated.load()) {
+        // Opt into the donated pool before requesting a large receive buffer.
+        if (setsockopt(fd, SOL_SOCKET, SO_RUSRBUF, &one, sizeof one) != 0) receive = SOCKET_RCVBUF_FALLBACK;
+    } else {
+        receive = SOCKET_RCVBUF_FALLBACK;
+    }
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive, sizeof receive) != 0 && receive != SOCKET_RCVBUF_FALLBACK) {
+        receive = SOCKET_RCVBUF_FALLBACK;
+        setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive, sizeof receive);
+    }
 #endif
     return CURL_SOCKOPT_OK;
 }
@@ -52,13 +124,16 @@ void applyCommon(CURL *c) {
     curl_easy_setopt(c, CURLOPT_USERAGENT, "WiiBeam");
     curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 8L);
     curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
-    curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 30L);
+    curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 15L);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(c, CURLOPT_MAXREDIRS, 5L);
     curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https");
     curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 128L * 1024L);
+    curl_easy_setopt(c, CURLOPT_TCP_NODELAY, 1L);
+    curl_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
     curl_easy_setopt(c, CURLOPT_SOCKOPTFUNCTION, +tuneSocket);
     curl_blob blob{certificates.data(), certificates.size(), CURL_BLOB_NOCOPY};
     if (curl_easy_setopt(c, CURLOPT_CAINFO_BLOB, &blob) != CURLE_OK) throw Error("Secure connections are not available.");
@@ -439,8 +514,8 @@ bool downloadSingle(const std::string &url, const std::string &partPath, uint64_
 #ifdef __WIIU__
 // Parallel chunk downloader with strictly sequential SD writes. Fetches 2 MB ranges in parallel into a small RAM
 // window and writes them in order in 256 KB blocks — full Ethernet speed, zero seeks past EOF, clean byte-prefix resume.
-constexpr uint64_t WINDOW_CHUNK = 2 * 1024 * 1024;
-constexpr uint64_t WINDOW_SLOTS = 8;
+constexpr uint64_t WINDOW_CHUNK = 512 * 1024; // 512 KB chunks reduce head-of-line stalls and speed swings
+constexpr uint64_t WINDOW_SLOTS = 16;         // 16 slots = ~8 MB max RAM, plenty of buffer ahead of SD writes
 
 struct WindowDownload {
     std::string url;
@@ -478,104 +553,139 @@ size_t toWindowChunk(char *p, size_t, size_t n, void *self) {
     size_t room = t->expected > t->buf->size() ? t->expected - t->buf->size() : 0;
     size_t take = std::min(n, room);
     if (take > 0) {
-        t->buf->insert(t->buf->end(), p, p + take);
-        t->added += take;
-        std::lock_guard guard(wd->lock);
-        wd->received += take;
-        double nowT = now();
-        if (nowT - wd->lastReport >= 0.2) {
-            wd->lastReport = nowT;
-            (*wd->progress)(wd->received, wd->total);
+        try {
+            t->buf->insert(t->buf->end(), p, p + take);
+            t->added += take;
+            std::lock_guard guard(wd->lock);
+            wd->received += take;
+            double nowT = now();
+            if (nowT - wd->lastReport >= 0.2) {
+                wd->lastReport = nowT;
+                (*wd->progress)(wd->received, wd->total);
+            }
+        } catch (...) {
+            // Never throw across libcurl's C stack.
+            std::lock_guard guard(wd->lock);
+            if (!wd->error) wd->error = std::current_exception();
+            wd->stop = true;
+            wd->cv.notify_all();
+            return 0;
         }
     }
     return take;
 }
 
+int keepWindowGoing(void *self, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    auto *wd = static_cast<WindowDownload *>(self);
+    return (wd->stop || !(*wd->proceed)()) ? 1 : 0;
+}
+
 void runWindowWorker(WindowDownload *wd) {
-    CURL *c = curl_easy_init();
-    if (!c) return;
-    Headers hdrs = makeHeaders(*wd->headers);
-    while (true) {
-        uint64_t idx = 0;
-        {
-            std::unique_lock guard(wd->lock);
-            while (!(wd->stop || !(*wd->proceed)() || wd->nextAssign >= wd->numChunks ||
-                     (wd->nextAssign - wd->nextWrite) < WINDOW_SLOTS)) {
-                wd->cv.wait_for(guard, std::chrono::milliseconds(150));
-            }
-            if (wd->stop || !(*wd->proceed)() || wd->nextAssign >= wd->numChunks) break;
-            idx = wd->nextAssign++;
-        }
-        const uint64_t start = wd->baseOffset + idx * WINDOW_CHUNK;
-        const uint64_t end = std::min(start + WINDOW_CHUNK, wd->total) - 1;
-        const size_t expected = (size_t) (end - start + 1);
-        std::vector<char> buf;
-        buf.reserve(expected);
-        bool ok = false;
-
-        for (int attempt = 0; attempt < 4; attempt++) {
-            if (wd->stop || !(*wd->proceed)()) break;
-            buf.clear();
-            curl_easy_reset(c);
-            try {
-                applyCommon(c);
-            } catch (...) {
-                std::lock_guard guard(wd->lock);
-                if (!wd->error) wd->error = std::current_exception();
-                wd->stop = true;
-                wd->cv.notify_all();
-                break;
-            }
-            if (hdrs) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs.get());
-            curl_easy_setopt(c, CURLOPT_URL, wd->url.c_str());
-            std::string range = std::to_string(start) + "-" + std::to_string(end);
-            curl_easy_setopt(c, CURLOPT_RANGE, range.c_str());
-            ChunkTarget target{wd, &buf, expected, 0};
-            curl_easy_setopt(c, CURLOPT_WRITEDATA, &target);
-            curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +toWindowChunk);
-            CURLcode e = curl_easy_perform(c);
-            long status = 0;
-            curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
-            bool html = looksLikeLoginPage(c);
-
-            if (status == 401 || status == 403 || (status == 200 && html)) {
-                wd->authNeeded = true;
-                wd->stop = true;
-                wd->cv.notify_all();
-                break;
-            }
-            if (status == 200) {
-                wd->rangeIgnored = true;
-                wd->stop = true;
-                wd->cv.notify_all();
-                break;
-            }
-            if (wd->stop || !(*wd->proceed)()) break;
-            if (e == CURLE_OK && status == 206 && buf.size() == expected) {
-                ok = true;
-                break;
-            }
-            if (target.added > 0) {
-                std::lock_guard guard(wd->lock);
-                wd->received = wd->received > target.added ? wd->received - target.added : 0;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(400 * (attempt + 1)));
-        }
-
-        if (ok) {
+    background(20); // keep the UI thread responsive during parallel downloads
+    CURL *c = nullptr;
+    try {
+        c = curl_easy_init();
+        if (!c) {
             std::lock_guard guard(wd->lock);
-            wd->ready.emplace(idx, std::move(buf));
-            wd->cv.notify_all();
-        } else {
-            std::lock_guard guard(wd->lock);
-            if (!wd->stop && (*wd->proceed)() && !wd->error)
-                wd->error = std::make_exception_ptr(Error("The download stopped early. Try again to continue it."));
+            if (!wd->error) wd->error = std::make_exception_ptr(Error("The network could not be started."));
             wd->stop = true;
             wd->cv.notify_all();
-            break;
+            return;
         }
+        Headers hdrs = makeHeaders(*wd->headers);
+        while (true) {
+            uint64_t idx = 0;
+            {
+                std::unique_lock guard(wd->lock);
+                while (!(wd->stop || !(*wd->proceed)() || wd->nextAssign >= wd->numChunks ||
+                         (wd->nextAssign - wd->nextWrite) < WINDOW_SLOTS)) {
+                    wd->cv.wait_for(guard, std::chrono::milliseconds(150));
+                }
+                if (wd->stop || !(*wd->proceed)() || wd->nextAssign >= wd->numChunks) break;
+                idx = wd->nextAssign++;
+            }
+            const uint64_t start = wd->baseOffset + idx * WINDOW_CHUNK;
+            const uint64_t end = std::min(start + WINDOW_CHUNK, wd->total) - 1;
+            const size_t expected = (size_t) (end - start + 1);
+            std::vector<char> buf;
+            buf.reserve(expected);
+            bool ok = false;
+
+            for (int attempt = 0; attempt < 4; attempt++) {
+                if (wd->stop || !(*wd->proceed)()) break;
+                buf.clear();
+                curl_easy_reset(c);
+                try {
+                    applyCommon(c);
+                } catch (...) {
+                    std::lock_guard guard(wd->lock);
+                    if (!wd->error) wd->error = std::current_exception();
+                    wd->stop = true;
+                    wd->cv.notify_all();
+                    break;
+                }
+                if (hdrs) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs.get());
+                curl_easy_setopt(c, CURLOPT_URL, wd->url.c_str());
+                // Hard cap per 512 KB chunk so a trickle stream can never deadlock the sliding window.
+                curl_easy_setopt(c, CURLOPT_TIMEOUT, 45L);
+                curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+                curl_easy_setopt(c, CURLOPT_XFERINFODATA, wd);
+                curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, +keepWindowGoing);
+                std::string range = std::to_string(start) + "-" + std::to_string(end);
+                curl_easy_setopt(c, CURLOPT_RANGE, range.c_str());
+                ChunkTarget target{wd, &buf, expected, 0};
+                curl_easy_setopt(c, CURLOPT_WRITEDATA, &target);
+                curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +toWindowChunk);
+                CURLcode e = curl_easy_perform(c);
+                long status = 0;
+                curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+                bool html = looksLikeLoginPage(c);
+
+                if (status == 401 || status == 403 || (status == 200 && html)) {
+                    wd->authNeeded = true;
+                    wd->stop = true;
+                    wd->cv.notify_all();
+                    break;
+                }
+                if (status == 200) {
+                    wd->rangeIgnored = true;
+                    wd->stop = true;
+                    wd->cv.notify_all();
+                    break;
+                }
+                if (wd->stop || !(*wd->proceed)()) break;
+                if (e == CURLE_OK && status == 206 && buf.size() == expected) {
+                    ok = true;
+                    break;
+                }
+                if (target.added > 0) {
+                    std::lock_guard guard(wd->lock);
+                    wd->received = wd->received > target.added ? wd->received - target.added : 0;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(400 * (attempt + 1)));
+            }
+
+            if (ok) {
+                std::lock_guard guard(wd->lock);
+                wd->ready.emplace(idx, std::move(buf));
+                wd->cv.notify_all();
+            } else {
+                std::lock_guard guard(wd->lock);
+                if (!wd->stop && (*wd->proceed)() && !wd->error)
+                    wd->error = std::make_exception_ptr(Error("The download stopped early. Try again to continue it."));
+                wd->stop = true;
+                wd->cv.notify_all();
+                break;
+            }
+        }
+    } catch (...) {
+        // Never let an exception escape std::thread (std::terminate freezes the console).
+        std::lock_guard guard(wd->lock);
+        if (!wd->error) wd->error = std::current_exception();
+        wd->stop = true;
+        wd->cv.notify_all();
     }
-    curl_easy_cleanup(c);
+    if (c) curl_easy_cleanup(c);
 }
 
 bool downloadParallelSequential(const std::string &url, const std::string &partPath, uint64_t size, int connections,
@@ -675,6 +785,7 @@ void init() {
 #ifdef __WIIU__
     nn::ac::Initialize();
     nn::ac::ConnectAsync();
+    initSocketPool();
 #endif
     curl_global_init(CURL_GLOBAL_DEFAULT);
     if (FILE *f = fopen("/vol/content/cacert.pem", "rb")) {
@@ -689,6 +800,7 @@ void cleanup() {
     idle.clear();
     curl_global_cleanup();
 #ifdef __WIIU__
+    releaseSocketPool();
     nn::ac::Finalize();
 #endif
 }
@@ -698,6 +810,7 @@ std::string fetch(const std::string &url, const std::function<bool()> &proceed) 
     CURL *c = r.c;
     applyCommon(c);
     curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, 20L);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &r);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +toString);
     curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
@@ -746,6 +859,9 @@ std::string post(const std::string &url, const std::vector<std::pair<std::string
 
 void download(const std::string &url, const std::string &destPath, uint64_t size, const std::vector<std::string> &headers,
               const std::function<void(uint64_t, uint64_t)> &progress, const std::function<bool()> &proceed, int connections) {
+#ifdef __WIIU__
+    ensureSocketPoolReady();
+#endif
     const std::string partPath = destPath + ".part";
     bool done = false;
 #ifndef __WIIU__

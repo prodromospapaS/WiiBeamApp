@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "pool.h"
 #include <SDL.h>
 #include <SDL_image.h>
 #include <SDL_ttf.h>
@@ -224,19 +225,22 @@ std::map<std::string, Cover> covers; // guarded by coverLock, except textures, w
 std::list<std::string> coverQueue;
 SDL_mutex *coverLock;
 SDL_cond *coverSignal;
-constexpr int COVER_THREADS = 3;
+constexpr int COVER_THREADS = 2; // leave CPU headroom for the UI thread on Wii U
+constexpr size_t COVER_QUEUE_MAX = 24;
 SDL_Thread *coverThreads[COVER_THREADS]{};
 std::atomic<bool> coverDone[COVER_THREADS]{}; // set by each thread as it leaves
 SDL_cond *coverExited;
 bool coversAbandoned = false; // a thread was still busy when the app quit
 std::atomic<bool> coverStop{false};
+std::atomic<bool> coverPaused{false};
 std::function<std::string(const std::string &)> coverSource;
 
 int loadCovers(void *slot) {
+    background(20); // never preempt the main UI thread on Wii U's cooperative scheduler
     const int index = (int) (intptr_t) slot;
     SDL_LockMutex(coverLock);
     while (!coverStop) {
-        if (coverQueue.empty()) {
+        if (coverPaused || coverQueue.empty()) {
             SDL_CondWait(coverSignal, coverLock);
             continue;
         }
@@ -247,8 +251,13 @@ int loadCovers(void *slot) {
         SDL_Surface *surface = nullptr;
         bool failed = false;
         try {
-            std::string png = source ? source(id) : "";
-            if (!png.empty()) surface = IMG_Load_RW(SDL_RWFromConstMem(png.data(), (int) png.size()), 1);
+            std::string data = source ? source(id) : "";
+            if (data.size() >= 18) {
+                if (SDL_RWops *rw = SDL_RWFromConstMem(data.data(), (int) data.size())) {
+                    if (data.rfind("\x89PNG", 0) == 0) surface = IMG_Load_RW(rw, 1);
+                    else surface = IMG_LoadTGA_RW(rw), SDL_RWclose(rw);
+                }
+            }
         } catch (...) {
             failed = true; // connection trouble: the cover is asked for again when it is next shown
         }
@@ -267,26 +276,66 @@ int loadCovers(void *slot) {
     return 0;
 }
 
+uint32_t lastUploadFrame = 0;
+int uploadsThisFrame = 0;
+
 void drawCover(const std::string &id, const std::string &title, SDL_Rect r, int size = SMALL) {
+    if (lastUploadFrame != frame) {
+        lastUploadFrame = frame;
+        uploadsThisFrame = 0;
+    }
     SDL_Texture *texture = nullptr;
+    SDL_Surface *pending = nullptr;
     SDL_LockMutex(coverLock);
     auto it = covers.find(id);
     if (it == covers.end()) {
         it = covers.emplace(id, Cover{}).first;
         coverQueue.push_front(id); // what is on screen now matters most
+        // Drop old off-screen requests when scrolling fast so background threads stay responsive.
+        while (coverQueue.size() > COVER_QUEUE_MAX) {
+            std::string dropped = coverQueue.back();
+            coverQueue.pop_back();
+            if (auto dit = covers.find(dropped); dit != covers.end() && dit->second.state == Cover::Waiting)
+                covers.erase(dit);
+        }
         SDL_CondSignal(coverSignal);
     }
     Cover &c = it->second;
     c.used = frame;
-    if (c.surface) {
-        c.texture = SDL_CreateTextureFromSurface(renderer, c.surface);
-        SDL_FreeSurface(c.surface);
+    if (c.surface && uploadsThisFrame < 4) {
+        // Upload outside coverLock and cap at 4 textures per frame for snappy pop-in with no hitches.
+        pending = c.surface;
         c.surface = nullptr;
+        uploadsThisFrame++;
     }
     texture = c.texture;
     SDL_UnlockMutex(coverLock);
+    if (pending) {
+        SDL_Texture *tex = SDL_CreateTextureFromSurface(renderer, pending);
+        SDL_FreeSurface(pending);
+        SDL_LockMutex(coverLock);
+        if (auto uit = covers.find(id); uit != covers.end()) {
+            if (uit->second.texture) SDL_DestroyTexture(uit->second.texture);
+            uit->second.texture = tex;
+            texture = tex;
+        } else if (tex) {
+            SDL_DestroyTexture(tex);
+        }
+        SDL_UnlockMutex(coverLock);
+    }
     if (texture) {
-        SDL_RenderCopy(renderer, texture, nullptr, &r);
+        int tw = 0, th = 0;
+        SDL_QueryTexture(texture, nullptr, nullptr, &tw, &th);
+        if (tw > 0 && th > 0 && tw == th && r.h > r.w + 16) {
+            // Square IDBE icon inside a portrait cover slot: draw on a clean card instead of stretching it.
+            fill(r, RAISED, 10);
+            fill({r.x, r.y + r.h - 12, r.w, 12}, ACCENT);
+            const int side = std::min(r.w - 20, r.h - 40);
+            SDL_Rect dst{r.x + (r.w - side) / 2, r.y + (r.h - 12 - side) / 2, side, side};
+            SDL_RenderCopy(renderer, texture, nullptr, &dst);
+        } else {
+            SDL_RenderCopy(renderer, texture, nullptr, &r);
+        }
         return;
     }
     fill(r, RAISED, 10);
@@ -511,8 +560,9 @@ private:
     }
 };
 
-const char *TABS[] = {"Wii", "Wii U", "Installed", "Ready", "Settings"};
+const char *TABS[] = {"Wii", "Wii U", "Installed", "Queue", "Settings"};
 constexpr int TAB_COUNT = 5;
+size_t queueBadgeCount = 0;
 
 // Returns the tab the user switched to, or NoTab.
 int tabBar(Screen &s, int current) {
@@ -523,9 +573,11 @@ int tabBar(Screen &s, int current) {
     preview::screen = TABS[current];
 #endif
     for (int i = 0; i < TAB_COUNT; i++) {
-        int w = textWidth(TABS[i], LARGE) + 48;
+        const std::string label =
+            (i == ui::QueueTab && queueBadgeCount > 0) ? ("Queue (" + std::to_string(queueBadgeCount) + ")") : TABS[i];
+        int w = textWidth(label, LARGE) + 48;
         if (s.tap({x, 0, w, HEADER})) chosen = i;
-        middle(TABS[i], x + w / 2, HEADER / 2, LARGE, i == current ? TEXT : DIM, Center);
+        middle(label, x + w / 2, HEADER / 2, LARGE, i == current ? TEXT : DIM, Center);
         if (i == current) fill({x + 16, HEADER - 7, w - 32, 7}, ACCENT, 3);
         x += w;
     }
@@ -573,6 +625,7 @@ struct {
 } job;
 
 int runJob(void *) {
+    background(20); // let the UI thread draw smoothly while background work runs
     try {
         (*job.action)();
     } catch (...) {
@@ -585,6 +638,9 @@ int runJob(void *) {
 
 namespace ui {
 void init() {
+#ifdef __WIIU__
+    VPADSetLcdMode(VPAD_CHAN_0, VPAD_LCD_ON);
+#endif
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) || TTF_Init()) throw std::runtime_error(SDL_GetError());
@@ -837,12 +893,12 @@ Result list(const std::string &title, const std::vector<Choice> &items, int star
         if (items.empty()) text(empty, W / 2, 300, LARGE, DIM, Center, 900, true);
         std::vector<Hint> hints;
         if (tab != NoTab) hints.push_back({R, "L R", "Switch page"});
-        if (tab == ReadyTab || tab == InstalledTab) hints.push_back({Y, "Y", "Refresh"});
+        if (tab == InstalledTab) hints.push_back({Y, "Y", "Refresh"});
         if (!items.empty()) hints.push_back({A, "A", "Select"});
         if (tab == NoTab) hints.push_back({B, "B", "Back"});
         s.hints(hints);
         if (in.held || in.touching || std::abs(in.fling) > 0.5f) quiet = SDL_GetTicks();
-        out.refresh = (tab == ReadyTab || tab == InstalledTab) && (s.pressed(Y) || (moving && SDL_GetTicks() - quiet > 4000));
+        out.refresh = (tab == InstalledTab) && (s.pressed(Y) || (moving && SDL_GetTicks() - quiet > 4000));
         out.focus = s.focus;
         bool back = tab == NoTab && s.pressed(B);
         s.end();
@@ -878,6 +934,9 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             if (state.hideInstalled && !games[i].id.empty() && state.installed.find(games[i].id) != state.installed.end())
                 continue;
             if (state.hideDemos && games[i].demo) continue;
+            if (state.hideApps && games[i].app) continue;
+            if (state.hideVC && games[i].vc) continue;
+            if (state.hideOversized && games[i].size >= 4000000000ull) continue;
             auto genres = split(games[i].genre);
             if (!state.genre.empty() && std::find(genres.begin(), genres.end(), state.genre) == genres.end()) continue;
             if (!state.region.empty() && gameRegion(games[i]) != state.region) continue;
@@ -913,8 +972,10 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             if (first) s.reveal(true);
             if (games.empty())
                 text(emptyText.empty() ? "No games." : emptyText, W / 2, 290, LARGE, DIM, Center, 900, true);
-            else if (shown.empty())
-                text("No games match.", W / 2, 320, LARGE, DIM, Center);
+            else if (shown.empty()) {
+                text("No games match.", W / 2, 300, LARGE, DIM, Center);
+                text("Press B to show all games.", W / 2, 348, SMALL, DIM, Center);
+            }
 
             out.tab = tabBar(s, tab);
             std::string filter;
@@ -945,7 +1006,7 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             s.end();
             if (out.index >= 0 || out.tab != NoTab) return out;
         }
-        if (clear) state.search.clear(), state.genre.clear(), state.region.clear(), state.favoritesOnly = false, state.hideDemos = false;
+        if (clear) state.search.clear(), state.genre.clear(), state.region.clear(), state.favoritesOnly = false, state.hideDemos = false, state.hideApps = false, state.hideVC = false, state.hideOversized = false;
         if (search) keyboard("Search", "Part of a game's title or ID. Leave it empty to show every game.", state.search, 40);
         if (region) {
             std::set<std::string> names;
@@ -964,29 +1025,69 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             if (pick > 0) state.region = *std::next(names.begin(), pick - 1);
         }
         if (genre) {
-            bool anyDemo = false;
+            bool anyDemo = false, anyApp = false, anyVC = false;
             std::set<std::string> names;
             for (auto &g : games) {
                 if (g.demo) anyDemo = true;
+                if (g.app) anyApp = true;
+                if (g.vc) anyVC = true;
                 for (auto &n : split(g.genre)) names.insert(n);
             }
-            std::vector<Choice> choices{{"All genres"}, {state.favoritesOnly ? "Favorites (active)" : "Favorites only"}};
-            int demoIdx = -1;
-            if (anyDemo) {
+            const bool installedView = (tab == InstalledTab);
+            std::vector<Choice> choices{{installedView ? "All consoles" : "All genres"}};
+            int favIdx = -1;
+            if (!installedView) {
+                favIdx = (int) choices.size();
+                choices.push_back({state.favoritesOnly ? "Favorites (active)" : "Favorites only"});
+            }
+            int demoIdx = -1, appIdx = -1, vcIdx = -1, overIdx = -1, instIdx = -1;
+            if (anyDemo || tab == GamesTab) {
                 demoIdx = (int) choices.size();
-                choices.push_back({state.hideDemos ? "Show demos" : "Hide demos", "Hide demos, trials and event previews."});
+                choices.push_back({std::string(state.hideDemos ? "[x] " : "[ ] ") +
+                                       (tab == GamesTab ? "Hide demos & prototypes" : "Hide demos"),
+                                   tab == GamesTab ? "Hide demos, kiosks, samples and prototypes."
+                                                   : "Hide demos, trials, betas and event previews.",
+                                   -1, state.hideDemos ? Choice::Good : Choice::Normal});
+            }
+            if (anyApp) {
+                appIdx = (int) choices.size();
+                choices.push_back({std::string(state.hideApps ? "[x] " : "[ ] ") + "Hide apps",
+                                   "Hide streaming, media and utility apps.", -1,
+                                   state.hideApps ? Choice::Good : Choice::Normal});
+            }
+            if (anyVC) {
+                vcIdx = (int) choices.size();
+                choices.push_back({std::string(state.hideVC ? "[x] " : "[ ] ") + "Hide Virtual Console",
+                                   "Hide NES, SNES, N64, GBA, DS and Wii VC.", -1,
+                                   state.hideVC ? Choice::Good : Choice::Normal});
+            }
+            if (tab == GamesTab) {
+                overIdx = (int) choices.size();
+                choices.push_back({std::string(state.hideOversized ? "[x] " : "[ ] ") + "Hide oversized (> 4 GB)",
+                                   "Hide Wii games too large for a single FAT32 file.", -1,
+                                   state.hideOversized ? Choice::Good : Choice::Normal});
+            }
+            if (!installedView) {
+                instIdx = (int) choices.size();
+                choices.push_back({std::string(state.hideInstalled ? "[x] " : "[ ] ") + "Hide installed",
+                                   "Hide games already installed on this console.", -1,
+                                   state.hideInstalled ? Choice::Good : Choice::Normal});
             }
             const int genreStart = (int) choices.size();
-            int at = state.favoritesOnly ? 1 : 0, gi = 0;
+            int at = (!installedView && state.favoritesOnly) ? favIdx : 0, gi = 0;
             for (auto &n : names) {
                 if (!state.favoritesOnly && n == state.genre) at = genreStart + gi;
                 choices.push_back({(char) SDL_toupper(n[0]) + n.substr(1)});
                 gi++;
             }
-            int pick = list("Filter", choices, at).index;
+            int pick = list(installedView ? "Console" : "Filter", choices, at).index;
             if (pick == 0) state.genre.clear(), state.favoritesOnly = false;
-            else if (pick == 1) state.favoritesOnly = !state.favoritesOnly, state.genre.clear();
+            else if (pick == favIdx) state.favoritesOnly = !state.favoritesOnly, state.genre.clear();
             else if (pick == demoIdx) state.hideDemos = !state.hideDemos;
+            else if (pick == appIdx) state.hideApps = !state.hideApps;
+            else if (pick == vcIdx) state.hideVC = !state.hideVC;
+            else if (pick == overIdx) state.hideOversized = !state.hideOversized;
+            else if (pick == instIdx) state.hideInstalled = !state.hideInstalled;
             else if (pick >= genreStart) state.genre = *std::next(names.begin(), pick - genreStart), state.favoritesOnly = false;
         }
     }
@@ -1003,7 +1104,8 @@ static void drawPill(int x, int y, const std::string &labelText, SDL_Color bg, S
 
 GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes, int start,
                         bool isFavorite, bool isInstalled, uint64_t sdFreeBytes,
-                        const std::string &players, const std::string &synopsis, bool remote, const std::string &variant) {
+                        const std::string &players, const std::string &synopsis, bool remote, const std::string &variant,
+                        bool inQueue) {
     (void) sdFreeBytes; // free-space readout was removed from the page
     Screen s;
     int mode = std::clamp(start, 0, std::max(0, (int) modes.size() - 1));
@@ -1090,6 +1192,40 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         fill(mainCard, PANEL, 20);
 
         text("Details", mainCard.x + 30, mainCard.y + 20, LARGE);
+        // Star favorite button in the top-right corner of the Details header (tappable or X).
+        SDL_Rect starBtn{mainCard.x + mainCard.w - 78, mainCard.y + 12, 48, 48};
+        bool favHit = s.item(99, starBtn) || s.pressed(X);
+        if (s.focus == 99) fill(grow(starBtn, 2), ACCENT, 12);
+        fill(starBtn, s.focus == 99 ? RAISED : BAR, 12);
+        {
+            const float cx = starBtn.x + starBtn.w * 0.5f;
+            const float cy = starBtn.y + starBtn.h * 0.5f + 1.0f;
+            const float outerR = 14.0f, innerR = 6.0f;
+            const SDL_Color col = isFavorite ? rgb(0xF5B942) : DIM;
+            SDL_Vertex verts[11];
+            verts[0] = {{cx, cy}, col, {0, 0}};
+            for (int i = 0; i < 10; i++) {
+                const float r = (i % 2 == 0) ? outerR : innerR;
+                const float ang = (-90.0f + i * 36.0f) * 3.14159265f / 180.0f;
+                verts[i + 1] = {{cx + std::cos(ang) * r, cy + std::sin(ang) * r}, col, {0, 0}};
+            }
+            if (isFavorite) {
+                int indices[30];
+                for (int i = 0; i < 10; i++) {
+                    indices[i * 3 + 0] = 0;
+                    indices[i * 3 + 1] = i + 1;
+                    indices[i * 3 + 2] = (i == 9) ? 1 : (i + 2);
+                }
+                SDL_RenderGeometry(renderer, nullptr, verts, 11, indices, 30);
+            } else {
+                SDL_SetRenderDrawColor(renderer, col.r, col.g, col.b, 255);
+                for (int i = 0; i < 10; i++) {
+                    const SDL_FPoint &a = verts[i + 1].position;
+                    const SDL_FPoint &b = verts[(i == 9) ? 1 : (i + 2)].position;
+                    SDL_RenderDrawLineF(renderer, a.x, a.y, b.x, b.y);
+                }
+            }
+        }
         fill({mainCard.x + 30, mainCard.y + 64, mainCard.w - 60, 2}, RAISED);
 
         // Genre + players + size subtitle
@@ -1167,13 +1303,20 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         bool variantHit = versionRow && selectorRow(96, "Version", variant, ACCENT);
         bool modeHit = modeRow && selectorRow(97, "Controller", shortMode(modes[mode]), TEXT);
 
-        // Bottom primary action bar
-        SDL_Rect favBtn{mainCard.x + 30, mainCard.y + mainCard.h - 74, 210, 56};
-        SDL_Rect goBtn{mainCard.x + 254, mainCard.y + mainCard.h - 74, mainCard.w - 284, 56};
-        bool favHit = s.button(99, favBtn, isFavorite ? "Favorited" : "Favorite", false, NORMAL) || s.pressed(X);
-        bool go = s.button(100, goBtn, remote ? "Download and install" : "Convert and install", true, LARGE) || s.pressed(PLUS);
+        // Bottom primary action bar (Favorite moved to the star icon top-right next to Details).
+        bool queueHit = false, go = false;
+        if (remote) {
+            SDL_Rect qBtn{mainCard.x + 30, mainCard.y + mainCard.h - 74, 210, 56};
+            SDL_Rect goBtn{mainCard.x + 254, mainCard.y + mainCard.h - 74, mainCard.w - 284, 56};
+            queueHit = s.button(98, qBtn, inQueue ? "Queued" : "Add to queue", false, NORMAL) || s.pressed(Y);
+            go = s.button(100, goBtn, "Download now", true, LARGE) || s.pressed(PLUS);
+        } else {
+            SDL_Rect goBtn{mainCard.x + 30, mainCard.y + mainCard.h - 74, mainCard.w - 60, 56};
+            go = s.button(100, goBtn, "Convert and install", true, LARGE) || s.pressed(PLUS);
+        }
 
         std::vector<Hint> hints{{PLUS, "+", remote ? "Download" : "Install"}};
+        if (remote) hints.push_back({Y, "Y", inQueue ? "Unqueue" : "Queue"});
         hints.push_back({X, "X", isFavorite ? "Unfavorite" : "Favorite"});
         hints.push_back({A, "A", "Select"});
         hints.push_back({B, "B", "Back"});
@@ -1181,11 +1324,12 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
 
         bool back = s.pressed(B);
         s.end();
-        if (variantHit) return {-1, false, false, true};
-        if (modeHit) return {-1, false, true, false};
-        if (favHit) return {-1, true, false, false};
-        if (back) return {-1, false, false, false};
-        if (go) return {mode, false, false, false};
+        if (variantHit) return {-1, false, false, true, false};
+        if (modeHit) return {-1, false, true, false, false};
+        if (favHit) return {-1, true, false, false, false};
+        if (queueHit) return {-1, false, false, false, true};
+        if (back) return {-1, false, false, false, false};
+        if (go) return {mode, false, false, false, false};
     }
     return {-1, false, false, false};
 }
@@ -1200,21 +1344,22 @@ struct StepStyle {
 
 const StepStyle &stepStyle(int step) {
     static const StepStyle STYLES[5] = {
-        {"Download", "TRANSFERRED", "SPEED", "SOURCE", rgb(0x00B4F0)}, // cyan
-        {"Extract", "EXTRACTED", "RATE", "OPERATION", rgb(0xF5B942)}, // amber
-        {"Prepare", "TASK", "STATUS", "TARGET", rgb(0xA78BFA)},       // violet
-        {"Convert", "PROCESSED", "RATE", "OUTPUT", rgb(0x2DD4BF)},    // teal
-        {"Install", "INSTALLED", "TARGET", "STATUS", rgb(0x74DE92)},  // green
+        {"Download", "DOWNLOADED", "SPEED", "SOURCE", rgb(0x00B4F0)}, // cyan
+        {"Extract", "EXTRACTED", "SPEED", "STEP", rgb(0xF5B942)},     // amber
+        {"Prepare", "PROGRESS", "STATUS", "TARGET", rgb(0xA78BFA)},   // violet
+        {"Convert", "CONVERTED", "SPEED", "OUTPUT", rgb(0x2DD4BF)},   // teal
+        {"Install", "PROGRESS", "TARGET", "STATUS", rgb(0x74DE92)},   // green
     };
     return STYLES[std::clamp(step, 0, 4)];
 }
 
-void drawStepRail(int x, int y, int width, int activeStep) {
-    constexpr int N = 5, gap = 10;
+void drawStepRail(int x, int y, int width, int activeStep, int totalSteps = 5) {
+    const int N = totalSteps == 2 ? 2 : 5;
+    constexpr int gap = 10;
     const int segW = (width - gap * (N - 1)) / N;
     for (int i = 0; i < N; i++) {
         const int sx = x + i * (segW + gap);
-        const StepStyle &st = stepStyle(i);
+        const StepStyle &st = stepStyle(N == 2 ? (i == 0 ? 0 : 4) : i);
         SDL_Color segCol = i < activeStep ? GOOD : (i == activeStep ? st.accent : TRACK);
         fill({sx, y, segW, 6}, segCol, 3);
         SDL_Color tc = i < activeStep ? GOOD : (i == activeStep ? TEXT : DIM);
@@ -1262,7 +1407,81 @@ static void setGamepadScreen(bool on) {
 #endif
 }
 
+static bool isGamepadScreenOn() {
+#ifdef __WIIU__
+    VPADLcdMode mode = VPAD_LCD_ON;
+    if (VPADGetLcdMode(VPAD_CHAN_0, &mode) == 0) return mode == VPAD_LCD_ON;
+#endif
+    return true;
+}
+
+void setQueueCount(size_t count) { queueBadgeCount = count; }
+
+void splash(const std::string &status) {
+    if (!renderer) return;
+    SDL_SetRenderDrawColor(renderer, BACK.r, BACK.g, BACK.b, 255);
+    SDL_RenderClear(renderer);
+    middle("WiiBeam", W / 2, H / 2 - 70, TITLE, TEXT, Center);
+    fill({W / 2 - 80, H / 2 - 20, 160, 4}, ACCENT, 2);
+    spinner(W / 2, H / 2 + 26, ACCENT);
+    if (!status.empty()) middle(status, W / 2, H / 2 + 72, NORMAL, DIM, Center);
+    SDL_RenderPresent(renderer);
+}
+
+void splashRun(const std::string &status, const std::function<void()> &action) {
+    if (!renderer) {
+        action();
+        return;
+    }
+    struct SplashTask {
+        const std::function<void()> *fn;
+        std::atomic<bool> done{false};
+        std::exception_ptr error;
+    } task{&action};
+    SDL_Thread *t = SDL_CreateThreadWithStackSize(
+        [](void *ptr) -> int {
+            auto *st = static_cast<SplashTask *>(ptr);
+            try {
+                (*st->fn)();
+            } catch (...) {
+                st->error = std::current_exception();
+            }
+            st->done = true;
+            return 0;
+        },
+        "splash", 512 * 1024, &task);
+    if (!t) {
+        splash(status);
+        action();
+        return;
+    }
+    while (!task.done) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev))
+            if (ev.type == SDL_QUIT) alive = false;
+        splash(status);
+        SDL_Delay(16);
+    }
+    SDL_WaitThread(t, nullptr);
+    if (task.error) std::rethrow_exception(task.error);
+}
+
 void work(const std::string &title, const std::function<void()> &action, const std::string &stopLabel, const std::string &coverId) {
+    // Pause background cover downloads while a foreground task runs so they never contend for
+    // sockets, CPU, or SD card I/O (a common cause of stalls/freezes on Wii U).
+    struct CoverPauseGuard {
+        CoverPauseGuard() {
+            coverPaused = true;
+        }
+        ~CoverPauseGuard() {
+            coverPaused = false;
+            if (coverLock && coverSignal) {
+                SDL_LockMutex(coverLock);
+                SDL_CondBroadcast(coverSignal);
+                SDL_UnlockMutex(coverLock);
+            }
+        }
+    } pauseGuard;
     job.cancel = !alive;
     job.finished = false;
     job.error = nullptr;
@@ -1289,14 +1508,14 @@ void work(const std::string &title, const std::function<void()> &action, const s
             job.cancel = true;
             break;
         }
-        if (screenOff) {
-            // Wake the GamePad LCD on any button press or tap (consume the wake input).
-            if (in.pressed || in.tap) {
+        bool wokeThisFrame = false;
+        if (in.pressed || in.tap) {
+            // Wake the GamePad LCD whether WE turned it off (screenOff) OR CafeOS turned it off automatically.
+            if (screenOff || !isGamepadScreenOn()) {
                 screenOff = false;
+                wokeThisFrame = true;
                 setGamepadScreen(true);
             }
-            s.end();
-            continue;
         }
         SDL_LockMutex(job.lock);
         std::string body = job.text;
@@ -1316,16 +1535,19 @@ void work(const std::string &title, const std::function<void()> &action, const s
                 fill(grow(cr, 3), RAISED, 12);
                 drawCover(coverId, "", cr);
             }
-            const bool stepped = activeStep >= 0 && activeStep < 5;
-            const StepStyle &st = stepStyle(stepped ? activeStep : 0);
+            const bool wiiuFlow = activeStep >= 10 && activeStep <= 11;
+            const bool stepped = wiiuFlow || (activeStep >= 0 && activeStep < 5);
+            const int totalSteps = wiiuFlow ? 2 : 5;
+            const int shownStep = wiiuFlow ? (activeStep - 10) : activeStep;
+            const StepStyle &st = stepStyle(wiiuFlow ? (shownStep == 0 ? 0 : 4) : (stepped ? activeStep : 0));
             const SDL_Color stageCol = stepped ? st.accent : ACCENT;
             if (stepped) {
-                middle("STEP " + std::to_string(activeStep + 1) + " OF 5  ·  " + st.label, left, 196, SMALL, stageCol,
-                       Left, colW);
+                middle("STEP " + std::to_string(shownStep + 1) + " OF " + std::to_string(totalSteps) + "  ·  " + st.label,
+                       left, 196, SMALL, stageCol, Left, colW);
             }
             middle(det.heading, left, 242, LARGE, TEXT, Left, colW);
             if (stepped) {
-                drawStepRail(left, 294, colW, activeStep);
+                drawStepRail(left, 294, colW, shownStep, totalSteps);
             }
             const int barY = 442;
             const bool hasEta = !det.eta.empty() && det.eta != "—";
@@ -1361,8 +1583,10 @@ void work(const std::string &title, const std::function<void()> &action, const s
                 width = 818;
             }
             int barY = activeStep >= 0 ? 334 : 292;
-            if (activeStep >= 0 && activeStep < 5) {
-                drawStepRail(x - width / 2, 224, width, activeStep);
+            if (activeStep >= 10 && activeStep <= 11) {
+                drawStepRail(x - width / 2, 224, width, activeStep - 10, 2);
+            } else if (activeStep >= 0 && activeStep < 5) {
+                drawStepRail(x - width / 2, 224, width, activeStep, 5);
             }
             if (total) {
                 uint64_t pctVal = std::min(done, total) * 100 / total;
@@ -1378,12 +1602,15 @@ void work(const std::string &title, const std::function<void()> &action, const s
         if (job.cancel) {
             middle("One moment...", x, 590, NORMAL, TEXT, Center);
             s.hints({});
+        } else if (screenOff || wokeThisFrame) {
+            // Keep the TV progress screen clean and ignore buttons until woken.
+            s.hints({});
         } else {
             std::vector<Hint> hints;
             if (activeStep >= 0 && job.shutdownFlag) {
                 bool on = *job.shutdownFlag;
                 hints.push_back({X, "X", on ? "Auto-off: On" : "Auto-off: Off"});
-                hints.push_back({Y, "Y", "Screen off"});
+                hints.push_back({Y, "Y", "GamePad off"});
                 if (s.pressed(X)) {
                     *job.shutdownFlag = !on;
                     if (job.onShutdownChange) job.onShutdownChange();
@@ -1403,7 +1630,7 @@ void work(const std::string &title, const std::function<void()> &action, const s
         }
         s.end();
     }
-    if (screenOff) setGamepadScreen(true);
+    if (screenOff || !isGamepadScreenOn()) setGamepadScreen(true);
     SDL_WaitThread(thread, nullptr);
     if (job.error) std::rethrow_exception(job.error);
 }

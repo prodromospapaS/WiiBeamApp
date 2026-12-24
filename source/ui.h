@@ -32,7 +32,7 @@ struct Choice {
 };
 
 // The main pages share a tab bar. Other lists have none.
-enum Tab { NoTab = -1, GamesTab, WiiUTab, InstalledTab, ReadyTab, SettingsTab };
+enum Tab { NoTab = -1, GamesTab, WiiUTab, InstalledTab, QueueTab, SettingsTab };
 struct Result {
     int index = -1;  // chosen item, or -1
     int tab = NoTab; // the user switched to this tab
@@ -47,13 +47,18 @@ struct Game {
     uint64_t size = 0;
     std::string region; // set for online games; local games derive it from the id
     std::string cover;  // optional cover-art key; defaults to id (used for Wii U "wiiu-<GameTDB id>" box art)
-    bool demo = false;  // a demo/trial/event-preview title, hidden by the "Hide demos" filter
+    bool demo = false;  // a demo/trial/beta/event-preview title, hidden by the "Hide demos" filter
+    bool app = false;   // a non-game app (streaming, channel, utility), hidden by the "Hide apps" filter
+    bool vc = false;    // a Virtual Console title (NES/SNES/N64/GBA/DS/Wii VC)
 };
 struct LibraryState { // remembered between visits
     std::string search, genre, region, focusKey;
     bool favoritesOnly = false;
     bool hideInstalled = false;
     bool hideDemos = true; // demos, trials and event previews are hidden until the user chooses to show them
+    bool hideApps = true;  // non-game apps (streaming/media/utilities) are hidden until the user chooses to show them
+    bool hideVC = false;   // Virtual Console titles shown by default; toggleable in Filter / Settings
+    bool hideOversized = false; // hide Wii games >= 4 GB that cannot fit as a single file on FAT32 SD
     std::set<std::string> favorites;
     std::set<std::string> installed;
 };
@@ -62,13 +67,14 @@ struct GamePageResult {
     bool favoriteToggled = false;
     bool modePickerRequested = false;
     bool variantPickerRequested = false;
+    bool queueToggled = false;
 };
 Result library(const std::vector<Game> &games, LibraryState &state, Tab tab = GamesTab, const std::string &emptyText = "");
 // `remote` turns the primary action into a download. `variant`, when set, adds a Version row for picking a release.
 GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes, int start,
                         bool isFavorite, bool isInstalled, uint64_t sdFreeBytes,
                         const std::string &players = "", const std::string &synopsis = "",
-                        bool remote = false, const std::string &variant = "");
+                        bool remote = false, const std::string &variant = "", bool inQueue = false);
 
 // Covers are fetched on their own thread. The source returns PNG data, or nothing if there is no cover.
 void setCoverSource(std::function<std::string(const std::string &gameId)> source);
@@ -77,6 +83,11 @@ void setCoverSource(std::function<std::string(const std::string &gameId)> source
 SDL_Surface *textImage(const std::string &s, int width);
 
 bool stopCovers(uint32_t limitMs = 1000); // false if a thread was left running
+
+// Draw an immediate loading screen (used during app startup before the main UI loop begins).
+void splash(const std::string &status = "Loading...");
+// Run a startup step on a background thread while keeping the splash spinner animating smoothly.
+void splashRun(const std::string &status, const std::function<void()> &action);
 
 // Run something slow on a second thread while the screen stays responsive. Exceptions come back to the caller.
 // A progress screen appears if it takes more than a moment. An empty stopLabel means it cannot be stopped.
@@ -93,5 +104,6 @@ void report(const std::string &text, uint64_t done = 0, uint64_t total = 0, int 
 void reportProgress(const ProgressDetails &details, uint64_t done = 0, uint64_t total = 0, int step = -1);
 bool cancelled();                                                                          // called from inside work
 // Optional hook so the downloading window can toggle "Turn off when done" right in place.
+void setQueueCount(size_t count);
 void setShutdownToggle(bool *flag, std::function<void()> onChange = nullptr);
 } // namespace ui

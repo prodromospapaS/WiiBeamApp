@@ -376,7 +376,7 @@ void fetchTitle(const Entry &entry, const std::string &outputFolder, const Key &
         net::download(
             baseUrl + idHex, outputFolder + "/" + appName, ci.size, {},
             [&](uint64_t done, uint64_t) { progress("Downloading " + appName, finishedBytes + done, totalBytes); },
-            proceed);
+            proceed, 4);
         finishedBytes += ci.size;
         if (ci.type & 0x0002) {
             const std::string h3 = net::fetch(baseUrl + idHex + ".h3", proceed);
@@ -451,7 +451,8 @@ void fetchBase(const Entry &entry, const std::string &baseFolder, const Key &wii
         const Content *c = contentByIndex(idx);
         if (!c) continue;
         net::download(baseUrl + idName(*c), tmpApp, c->size, {},
-                      [&](uint64_t done, uint64_t) { progress("Unpacking base title", finished + done, total); }, proceed);
+                      [&](uint64_t done, uint64_t) { progress("Unpacking base title", finished + done, total); }, proceed,
+                      4);
         FileWriter writer{baseFolder, v};
         decryptContent(tmpApp, *c, titleKey,
                        [&](const uint8_t *data, uint64_t off, size_t len) { writer.feed(data, off, len); },

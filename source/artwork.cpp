@@ -1,10 +1,14 @@
 #include "artwork.h"
+#include "crypto.h"
 #include "error.h"
 #include "net.h"
 #include "ui.h"
 #include <SDL.h>
 #include <SDL_image.h>
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 
 namespace {
@@ -145,6 +149,34 @@ std::string fetchCover(const std::string &id, const std::function<bool()> &proce
 std::string fetchCoverWiiU(const std::string &id, const std::function<bool()> &proceed) {
     // GameTDB hosts no flat 2D box for Wii U, only the angled 3D box, under region folders US/EN/JA.
     return fetchCoverFrom("wiiu", "cover3D", id, proceed);
+}
+
+std::string fetchIconWiiU(const std::string &titleId, const std::function<bool()> &proceed) {
+    if (titleId.size() != 16) return "";
+    const uint64_t tid = strtoull(titleId.c_str(), nullptr, 16);
+    if (!tid) return "";
+    char url[128];
+    snprintf(url, sizeof url, "https://idbe-wup.cdn.nintendo.net/icondata/%02X/%016llX.idbe",
+             (unsigned) ((tid >> 8) & 0xFF), (unsigned long long) tid);
+    const std::string raw = net::fetch(url, proceed);
+    // Header is 2 bytes (version + key index), followed by AES-128-CBC payload containing a 128x128 TGA at 0x2050.
+    constexpr size_t TGA_OFF = 0x2050;
+    constexpr size_t TGA_LEN = 0x1002C;
+    if (raw.size() < 2 + TGA_OFF + TGA_LEN) return "";
+    const size_t encLen = (raw.size() - 2) & ~size_t(15);
+    if (encLen < TGA_OFF + TGA_LEN) return "";
+    static const uint8_t IV[16] = {0xA4, 0x69, 0x87, 0xAE, 0x47, 0xD8, 0x2B, 0xB4,
+                                   0xFA, 0x8A, 0xBC, 0x04, 0x50, 0x28, 0x5F, 0xA4};
+    static const uint8_t K1[16] = {0x90, 0xA0, 0xBB, 0x1E, 0x0E, 0x86, 0x4A, 0xE8,
+                                   0x7D, 0x13, 0xA6, 0xA0, 0x3D, 0x28, 0xC9, 0xB8};
+    if ((uint8_t) raw[1] != 1) return "";
+    std::string dec(encLen, '\0');
+    Aes(K1).decrypt(IV, reinterpret_cast<const uint8_t *>(raw.data() + 2), reinterpret_cast<uint8_t *>(dec.data()),
+                    encLen);
+    // Verify SHA-256 of the body matches the leading 32-byte digest before trusting the TGA payload.
+    const Sha256 digest = sha256(dec.data() + 32, dec.size() - 32);
+    if (memcmp(digest.data(), dec.data(), 32) != 0) return "";
+    return dec.substr(TGA_OFF, TGA_LEN);
 }
 
 Pictures fetch(const std::string &id, const std::function<bool()> &proceed) {
