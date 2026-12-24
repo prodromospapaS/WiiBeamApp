@@ -1849,7 +1849,18 @@ void runFirstRunWarmup(bool force) {
                        doneCount.load(), total);
 
             if (!missing.empty() && !ui::cancelled()) {
-                constexpr int WORKERS = 4;
+                // Interleave GameTDB (wiiu-/Wii) and Nintendo IDBE (idbe-) requests so both CDNs stay busy in parallel.
+                std::vector<std::string> idbeList, tdbList;
+                for (auto &m : missing) {
+                    if (m.rfind("idbe-", 0) == 0) idbeList.push_back(std::move(m));
+                    else tdbList.push_back(std::move(m));
+                }
+                missing.clear();
+                for (size_t i = 0; i < idbeList.size() || i < tdbList.size(); i++) {
+                    if (i < tdbList.size()) missing.push_back(std::move(tdbList[i]));
+                    if (i < idbeList.size()) missing.push_back(std::move(idbeList[i]));
+                }
+                constexpr int WORKERS = 8; // 8 low-priority workers hide HTTPS/RTT latency on both CDNs
                 std::vector<std::thread> workers;
                 workers.reserve(WORKERS);
                 for (int w = 0; w < WORKERS; w++) {

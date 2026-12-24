@@ -108,7 +108,7 @@ std::string tga(const Picture &p, int bits) {
 
 namespace {
 // The languages to try for a GameTDB cover, most likely first, from the id's region letter.
-std::vector<std::string> coverLanguages(const std::string &id) {
+std::vector<std::string> coverLanguages(const std::string &id, bool fastWiiU = false) {
     std::string own = "EN";
     switch (id[3]) {
         case 'E': case 'N': own = "US"; break;
@@ -124,6 +124,12 @@ std::vector<std::string> coverLanguages(const std::string &id) {
         case 'W': own = "ZH"; break;
     }
     std::vector<std::string> languages{own};
+    if (fastWiiU) {
+        // For Wii U cover3D, trying only the title's own region plus one English fallback avoids 2-3 wasted 404s.
+        const char *fallback = (own == "US") ? "EN" : "US";
+        languages.push_back(fallback);
+        return languages;
+    }
     for (const char *l : {"EN", "US", "JA"})
         if (l != own) languages.push_back(l);
     return languages;
@@ -133,7 +139,8 @@ std::string fetchCoverFrom(const std::string &console, const std::string &folder
                            const std::function<bool()> &proceed) {
     // Wii uses a 6-char GameTDB id; Wii U eShop titles use a 4-char one. Both carry the region letter at index 3.
     if (id.size() != 6 && id.size() != 4) return "";
-    for (auto &l : coverLanguages(id)) {
+    const bool fastWiiU = (console == "wiiu");
+    for (auto &l : coverLanguages(id, fastWiiU)) {
         std::string png = net::fetch("https://art.gametdb.com/" + console + "/" + folder + "/" + l + "/" + id + ".png", proceed);
         if (png.rfind("\x89PNG", 0) == 0) return png;
     }
