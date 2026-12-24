@@ -11,7 +11,10 @@
 #include <vector>
 
 namespace {
-const std::string NUS_BASE = "https://ccs.cdn.wup.shop.nintendo.net/ccs/download/";
+// NUS is served over plain HTTP: Nintendo now refuses HTTPS to this host without the console's
+// client certificate (403), and the content's integrity is guaranteed by the TMD/ticket RSA
+// signatures the Wii U verifies on install, so HTTP is safe. This is how NUSspli fetches too.
+const std::string NUS_BASE = "http://ccs.cdn.wup.shop.nintendo.net/ccs/download/";
 
 std::string trim(const std::string &s) {
     size_t a = s.find_first_not_of(" \t\r\n");

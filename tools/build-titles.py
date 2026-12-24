@@ -218,8 +218,10 @@ def main():
         name = unescape(m.group(1))
         if not name:
             continue
-        # Drop entries that are not games: the system update discs, and one-character junk names.
-        if "system update" in name.lower() or len(norm(name)) <= 1:
+        # Drop entries that are not games: the system update discs, companion "... App" titles
+        # (e.g. "Rayman Legends Challenges App"), and one-character junk names.
+        low = name.lower().strip()
+        if "system update" in low or low.endswith(" app") or len(norm(name)) <= 1:
             continue
         seen.add(tid_hex)
         region = region_of(m.group(3))
