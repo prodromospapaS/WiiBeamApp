@@ -555,11 +555,14 @@ void installPackage(const Package &p, bool usb) {
     trySaveSettings();
 }
 
+void stopWarmup();
+
 void shutdownApp(bool powerOff) {
     // Quitting. The system waits for the screen to be handed back (ProcUIShutdown, done by SDL_Quit inside
     // ui::shutdown), and the Wii U Menu cannot return until this process ends. So the screen goes first, and no
     // step may wait without a time limit. Each step is logged so a stuck quit shows where on the next launch.
     exitLog("start", true);
+    stopWarmup();
     exitLog("freeing the screen");
     const bool threadsStopped = ui::shutdown();
     exitLog(threadsStopped ? "screen freed" : "screen freed, a cover download was left running");
@@ -1793,26 +1796,40 @@ ui::Result showSettings() {
     return {};
 }
 
+std::atomic<bool> warmupStop{false};
+std::atomic<bool> warmupRunning{false};
+std::thread warmupThread;
+
+void stopWarmup() {
+    warmupStop = true;
+    if (warmupThread.joinable()) warmupThread.join();
+    warmupRunning = false;
+    ui::setArtworkProgress(0, 0);
+}
+
 void runFirstRunWarmup(bool force) {
     const std::string warmedPath = HOME + "/.warmed";
     struct stat st {};
     if (!force && stat(warmedPath.c_str(), &st) == 0) return;
+    if (warmupRunning.exchange(true)) return;
+    if (warmupThread.joinable()) warmupThread.join();
+    warmupStop = false;
 
-    attempt("Downloading artwork", [&] {
-        ui::work("Preparing WiiBeam", [&] {
-            ui::report("Loading Wii U catalog...", 0, 100);
+    // Run entirely in the background so the user can browse immediately while the slim top bar tracks progress.
+    warmupThread = std::thread([warmedPath] {
+        background(24);
+        try {
             const auto &wiiu = loadWiiUCatalog();
             for (const auto &e : wiiu)
                 if (!e.art.empty()) registerWiiUCoverFallback(e.art, e.titleId);
 
-            ui::report("Loading Wii catalog...", 5, 100);
-            try {
-                catalog.load(account.hideNonRetail, [] { return !ui::cancelled(); });
-            } catch (...) {
-                // Offline or transient error: continue with Wii U artwork.
+            if (!warmupStop && ui::running() && !catalog.loaded()) {
+                try {
+                    catalog.load(account.hideNonRetail, [] { return !warmupStop && ui::running(); });
+                } catch (...) {
+                }
             }
 
-            // Collect every unique Wii U cover (GameTDB or IDBE) and every unique Wii cover.
             std::unordered_set<std::string> seen;
             std::vector<std::string> todo;
             for (const auto &e : wiiu) {
@@ -1825,7 +1842,6 @@ void runFirstRunWarmup(bool force) {
                 }
             }
 
-            // Skip already-cached covers using the in-memory sharded index (instant O(1)).
             std::vector<std::string> missing;
             missing.reserve(todo.size());
             {
@@ -1842,50 +1858,54 @@ void runFirstRunWarmup(bool force) {
                 }
             }
 
-            const size_t total = todo.size();
-            std::atomic<size_t> nextIdx{0};
-            std::atomic<size_t> doneCount{total - missing.size()};
-            ui::report("Downloading artwork (" + std::to_string(doneCount.load()) + " / " + std::to_string(total) + ")",
-                       doneCount.load(), total);
+            // Interleave GameTDB and Nintendo IDBE requests so both CDNs stay busy in parallel.
+            std::vector<std::string> idbeList, tdbList;
+            for (auto &m : missing) {
+                if (m.rfind("idbe-", 0) == 0) idbeList.push_back(std::move(m));
+                else tdbList.push_back(std::move(m));
+            }
+            missing.clear();
+            for (size_t i = 0; i < idbeList.size() || i < tdbList.size(); i++) {
+                if (i < tdbList.size()) missing.push_back(std::move(tdbList[i]));
+                if (i < idbeList.size()) missing.push_back(std::move(idbeList[i]));
+            }
 
-            if (!missing.empty() && !ui::cancelled()) {
-                // Interleave GameTDB (wiiu-/Wii) and Nintendo IDBE (idbe-) requests so both CDNs stay busy in parallel.
-                std::vector<std::string> idbeList, tdbList;
-                for (auto &m : missing) {
-                    if (m.rfind("idbe-", 0) == 0) idbeList.push_back(std::move(m));
-                    else tdbList.push_back(std::move(m));
-                }
-                missing.clear();
-                for (size_t i = 0; i < idbeList.size() || i < tdbList.size(); i++) {
-                    if (i < tdbList.size()) missing.push_back(std::move(tdbList[i]));
-                    if (i < idbeList.size()) missing.push_back(std::move(idbeList[i]));
-                }
-                constexpr int WORKERS = 8; // 8 low-priority workers hide HTTPS/RTT latency on both CDNs
+            const int total = (int) todo.size();
+            std::atomic<size_t> nextIdx{0};
+            std::atomic<int> doneCount{total - (int) missing.size()};
+            ui::setArtworkProgress(doneCount.load(), total);
+
+            if (!missing.empty() && !warmupStop && ui::running()) {
+                constexpr int WORKERS = 8;
                 std::vector<std::thread> workers;
                 workers.reserve(WORKERS);
                 for (int w = 0; w < WORKERS; w++) {
                     workers.emplace_back([&] {
-                        background(20);
-                        while (!ui::cancelled()) {
+                        background(24);
+                        while (!warmupStop && ui::running()) {
+                            // Yield cleanly while a game download or install is running.
+                            while (ui::workActive() && !warmupStop && ui::running()) {
+                                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+                            }
+                            if (warmupStop || !ui::running()) break;
                             const size_t i = nextIdx.fetch_add(1);
                             if (i >= missing.size()) break;
                             try {
                                 cachedCover(missing[i]);
                             } catch (...) {
                             }
-                            const size_t cur = doneCount.fetch_add(1) + 1;
-                            if ((cur & 3) == 0 || cur == total) {
-                                ui::report("Downloading artwork (" + std::to_string(cur) + " / " +
-                                               std::to_string(total) + ")",
-                                           cur, total);
-                            }
+                            const int cur = doneCount.fetch_add(1) + 1;
+                            if ((cur & 3) == 0 || cur == total) ui::setArtworkProgress(cur, total);
                         }
                     });
                 }
                 for (auto &t : workers) t.join();
             }
-            if (!ui::cancelled()) writeText(warmedPath, "1");
-        }, "Skip");
+            if (!warmupStop && ui::running()) writeText(warmedPath, "1");
+        } catch (...) {
+        }
+        ui::setArtworkProgress(0, 0);
+        warmupRunning = false;
     });
 }
 

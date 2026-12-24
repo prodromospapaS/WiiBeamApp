@@ -563,11 +563,20 @@ private:
 const char *TABS[] = {"Wii", "Wii U", "Installed", "Queue", "Settings"};
 constexpr int TAB_COUNT = 5;
 size_t queueBadgeCount = 0;
+std::atomic<int> artworkDoneCount{0}, artworkTotalCount{0};
+std::atomic<bool> workIsActive{false};
 
 // Returns the tab the user switched to, or NoTab.
 int tabBar(Screen &s, int current) {
     fill({0, 0, W, HEADER}, BAR);
     fill({0, HEADER - 3, W, 3}, PANEL);
+    const int artTotal = artworkTotalCount.load();
+    const int artDone = artworkDoneCount.load();
+    if (artTotal > 0 && artDone < artTotal) {
+        const int barW = std::clamp((int) ((int64_t) W * artDone / artTotal), 4, W);
+        fill({0, 0, W, 4}, TRACK);
+        fill({0, 0, barW, 4}, ACCENT);
+    }
     int x = 40, chosen = ui::NoTab;
 #ifndef __WIIU__
     preview::screen = TABS[current];
@@ -1416,6 +1425,11 @@ static bool isGamepadScreenOn() {
 }
 
 void setQueueCount(size_t count) { queueBadgeCount = count; }
+void setArtworkProgress(int done, int total) {
+    artworkDoneCount = done;
+    artworkTotalCount = total;
+}
+bool workActive() { return workIsActive.load(); }
 
 void splash(const std::string &status) {
     if (!renderer) return;
@@ -1471,10 +1485,12 @@ void work(const std::string &title, const std::function<void()> &action, const s
     // sockets, CPU, or SD card I/O (a common cause of stalls/freezes on Wii U).
     struct CoverPauseGuard {
         CoverPauseGuard() {
+            workIsActive = true;
             coverPaused = true;
         }
         ~CoverPauseGuard() {
             coverPaused = false;
+            workIsActive = false;
             if (coverLock && coverSignal) {
                 SDL_LockMutex(coverLock);
                 SDL_CondBroadcast(coverSignal);

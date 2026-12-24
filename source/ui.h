@@ -105,5 +105,7 @@ void reportProgress(const ProgressDetails &details, uint64_t done = 0, uint64_t 
 bool cancelled();                                                                          // called from inside work
 // Optional hook so the downloading window can toggle "Turn off when done" right in place.
 void setQueueCount(size_t count);
+void setArtworkProgress(int done, int total); // 0,0 hides the slim top progress bar
+bool workActive();                            // true while ui::work() is running a foreground task
 void setShutdownToggle(bool *flag, std::function<void()> onChange = nullptr);
 } // namespace ui
