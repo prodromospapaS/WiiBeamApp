@@ -130,7 +130,7 @@ std::vector<Title> wiiTitles() {
         std::string name = xmlText(folder + "/meta/meta.xml", "shortname_en");
         const bool injected = path.find("/00050002/") != std::string::npos;
         out.push_back({folder, name.empty() ? path : name, device, injected, path, t.titleId,
-                       injected ? "Wii Inject" : "Wii VC"});
+                       injected ? "Wii" : "Wii VC"});
     }
     std::sort(out.begin(), out.end(), [](auto &a, auto &b) {
         if (a.injected != b.injected) return !a.injected; // official Wii VC titles first
@@ -165,7 +165,7 @@ std::vector<Title> installedTitles() {
         }
         const bool isWii = exists(folder + "/code/fw.img") && exists(folder + "/code/htk.bin");
         const bool injected = high == 0x00050002;
-        std::string kind = isWii                  ? (injected ? "Wii Inject" : "Wii VC")
+        std::string kind = isWii                  ? (injected ? "Wii" : "Wii VC")
                            : high == 0x0005000E   ? "Update"
                            : high == 0x0005000C   ? "DLC"
                            : high == 0x00050002   ? "Wii U Demo"
@@ -276,7 +276,16 @@ void removeFolder(const std::string &folder) {
         while (dirent *e = readdir(d))
             if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) names.push_back(e->d_name);
         closedir(d);
-        for (auto &n : names) unlink((folder + "/" + n).c_str());
+        for (auto &n : names) {
+            const std::string p = folder + "/" + n;
+            // Recurse into subdirectories: unlink() cannot remove a directory, so without this a folder with
+            // subfolders (e.g. a base title's code/content/meta) is never cleared and the later mkdir fails.
+            struct stat st {};
+            if (stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
+                removeFolder(p);
+            else
+                unlink(p.c_str());
+        }
         rmdir(folder.c_str());
     }
 }

@@ -38,6 +38,8 @@ SDL_Texture *disc; // a smooth white circle, used for every rounded corner
 std::map<int, TTF_Font *> fonts;
 std::atomic<bool> alive{true};
 uint32_t frame = 0;
+std::atomic<int> artworkDoneCount{0}, artworkTotalCount{0};
+std::atomic<bool> workIsActive{false};
 
 // -- Input ---------------------------------------------------------------------
 
@@ -235,6 +237,16 @@ std::atomic<bool> coverStop{false};
 std::atomic<bool> coverPaused{false};
 std::function<std::string(const std::string &)> coverSource;
 
+SDL_Surface *decodeCoverSurface(const std::string &data) {
+    if (data.size() < 18) return nullptr;
+    SDL_RWops *rw = SDL_RWFromConstMem(data.data(), (int) data.size());
+    if (!rw) return nullptr;
+    if (data.rfind("\x89PNG", 0) == 0) return IMG_Load_RW(rw, 1);
+    SDL_Surface *surface = IMG_LoadTGA_RW(rw);
+    SDL_RWclose(rw);
+    return surface;
+}
+
 int loadCovers(void *slot) {
     background(20); // never preempt the main UI thread on Wii U's cooperative scheduler
     const int index = (int) (intptr_t) slot;
@@ -252,12 +264,7 @@ int loadCovers(void *slot) {
         bool failed = false;
         try {
             std::string data = source ? source(id) : "";
-            if (data.size() >= 18) {
-                if (SDL_RWops *rw = SDL_RWFromConstMem(data.data(), (int) data.size())) {
-                    if (data.rfind("\x89PNG", 0) == 0) surface = IMG_Load_RW(rw, 1);
-                    else surface = IMG_LoadTGA_RW(rw), SDL_RWclose(rw);
-                }
-            }
+            surface = decodeCoverSurface(data);
         } catch (...) {
             failed = true; // connection trouble: the cover is asked for again when it is next shown
         }
@@ -497,13 +504,26 @@ public:
         fill({0, H - FOOTER, W, FOOTER}, BAR);
         int x = W - 32;
         for (auto h = list.rbegin(); h != list.rend(); ++h) {
-            int w = textWidth(h->text, SMALL), g = std::max(38, textWidth(h->glyph, SMALL) + 20);
-            SDL_Rect r{x - w - g - 34, H - FOOTER + 6, w + g + 34, FOOTER - 12};
+            int w = textWidth(h->text, SMALL), g = std::max(34, textWidth(h->glyph, SMALL) + 16);
+            SDL_Rect r{x - w - g - 24, H - FOOTER + 6, w + g + 24, FOOTER - 12};
             if (tap(r)) hinted = h->key; // acts like the button in the next frame
-            fill({r.x + 12, r.y + 7, g, 38}, RAISED, 19);
-            middle(h->glyph, r.x + 12 + g / 2, r.y + 26, SMALL, TEXT, Center);
-            middle(h->text, r.x + g + 22, r.y + 26, SMALL, DIM);
-            x = r.x - 4;
+            fill({r.x + 8, r.y + 7, g, 38}, RAISED, 19);
+            middle(h->glyph, r.x + 8 + g / 2, r.y + 26, SMALL, TEXT, Center);
+            middle(h->text, r.x + g + 16, r.y + 26, SMALL, DIM);
+            x = r.x - 2;
+        }
+        const int artTotal = artworkTotalCount.load();
+        const int artDone = artworkDoneCount.load();
+        const int availW = x - 36; // never overlap the right-side button hints
+        if (artTotal > 0 && artDone < artTotal && availW >= 80) {
+            std::string status = "Downloading artwork " + std::to_string(artDone) + "/" + std::to_string(artTotal);
+            if (textWidth(status, SMALL) > availW) status = "Artwork " + std::to_string(artDone) + "/" + std::to_string(artTotal);
+            if (textWidth(status, SMALL) > availW) status = std::to_string(artDone) + "/" + std::to_string(artTotal);
+            middle(status, 24, H - FOOTER + 22, SMALL, DIM, Left, availW);
+            const int bw = std::min(260, availW);
+            const int fillW = std::clamp((int) ((int64_t) bw * artDone / artTotal), 4, bw);
+            fill({24, H - 16, bw, 6}, TRACK, 3);
+            fill({24, H - 16, fillW, 6}, ACCENT, 3);
         }
     }
 
@@ -560,30 +580,21 @@ private:
     }
 };
 
-const char *TABS[] = {"Wii", "Wii U", "Installed", "Queue", "Settings"};
+const char *TABS[] = {"Wii", "Wii U", "Installed", "Downloads", "Settings"};
 constexpr int TAB_COUNT = 5;
 size_t queueBadgeCount = 0;
-std::atomic<int> artworkDoneCount{0}, artworkTotalCount{0};
-std::atomic<bool> workIsActive{false};
 
 // Returns the tab the user switched to, or NoTab.
 int tabBar(Screen &s, int current) {
     fill({0, 0, W, HEADER}, BAR);
     fill({0, HEADER - 3, W, 3}, PANEL);
-    const int artTotal = artworkTotalCount.load();
-    const int artDone = artworkDoneCount.load();
-    if (artTotal > 0 && artDone < artTotal) {
-        const int barW = std::clamp((int) ((int64_t) W * artDone / artTotal), 4, W);
-        fill({0, 0, W, 4}, TRACK);
-        fill({0, 0, barW, 4}, ACCENT);
-    }
     int x = 40, chosen = ui::NoTab;
 #ifndef __WIIU__
     preview::screen = TABS[current];
 #endif
     for (int i = 0; i < TAB_COUNT; i++) {
         const std::string label =
-            (i == ui::QueueTab && queueBadgeCount > 0) ? ("Queue (" + std::to_string(queueBadgeCount) + ")") : TABS[i];
+            (i == ui::QueueTab && queueBadgeCount > 0) ? ("Downloads (" + std::to_string(queueBadgeCount) + ")") : TABS[i];
         int w = textWidth(label, LARGE) + 48;
         if (s.tap({x, 0, w, HEADER})) chosen = i;
         middle(label, x + w / 2, HEADER / 2, LARGE, i == current ? TEXT : DIM, Center);
@@ -614,6 +625,52 @@ std::vector<std::string> split(const std::string &s) {
         size_t from = s.find_first_not_of(' ', at);
         if (from < end) out.push_back(s.substr(from, end - from));
         at = end + 1;
+    }
+    return out;
+}
+
+// Map the noisy, region-inconsistent GameTDB genres (106+ on Wii, 26 on Wii U) into one clean set
+// shared across both consoles (e.g. "Survival Horror" and "Horror" both become "Horror").
+std::string canonicalGenre(const std::string &raw) {
+    const std::string k = lower(raw);
+    if (k.empty()) return "";
+    if (k == "sci-fi" || k == "fantasy" || k == "historic" || k == "modern day" || k == "traditional") return "";
+    if (k.find("horror") != std::string::npos) return "Horror";
+    if (k.find("platform") != std::string::npos) return "Platformer";
+    if (k.find("shoot") != std::string::npos || k == "run and gun") return "Shooter";
+    if (k.find("fighting") != std::string::npos || k == "martial arts" || k == "wrestling" || k == "boxing")
+        return "Fighting";
+    if (k.find("rpg") != std::string::npos || k.find("role-play") != std::string::npos || k == "mmorpg" ||
+        k == "roguelike")
+        return "Role-Playing";
+    if (k.find("racing") != std::string::npos) return "Racing";
+    if (k == "music" || k == "rhythm" || k == "karaoke" || k == "dance") return "Music & Rhythm";
+    if (k == "health" || k == "fitness" || k == "exercise" || k == "coaching") return "Fitness & Health";
+    if (k == "party" || k == "board game" || k == "cards" || k == "chess" || k == "poker" || k == "trivia" ||
+        k == "pinball" || k.find("tanque") != std::string::npos)
+        return "Party & Board";
+    if (k == "sports" || k == "football" || k == "soccer" || k == "golf" || k == "baseball" || k == "basketball" ||
+        k == "hockey" || k == "tennis" || k == "table tennis" || k == "volleyball" || k == "cricket" ||
+        k == "rugby" || k == "skateboarding" || k == "snowboarding" || k == "surfing" || k == "ski" ||
+        k == "fishing" || k == "hunting" || k == "bowling" || k == "billiards" || k == "darts")
+        return "Sports";
+    if (k == "puzzle" || k == "hidden object") return "Puzzle";
+    if (k.find("strategy") != std::string::npos || k == "wargame" || k == "tower defense") return "Strategy";
+    if (k.find("simulation") != std::string::npos || k == "cooking" || k == "virtual pet") return "Simulation";
+    if (k == "adventure" || k == "point-and-click" || k == "interactive fiction") return "Adventure";
+    if (k == "action" || k == "beat 'em up" || k == "stealth action" || k == "interactive movie") return "Action";
+    if (k == "arcade" || k == "compilation") return "Arcade";
+    if (k == "educational" || k == "drawing") return "Educational";
+    if (k == "software" || k == "multimedia" || k == "emulator" || k == "apps & media") return "Apps & Media";
+    if (k == "demo" || k == "sampler") return "Demo";
+    return raw;
+}
+
+std::vector<std::string> normalizeGenres(const std::string &raw) {
+    std::vector<std::string> out;
+    for (const auto &part : split(raw)) {
+        const std::string g = canonicalGenre(part);
+        if (!g.empty() && std::find(out.begin(), out.end(), g) == out.end()) out.push_back(g);
     }
     return out;
 }
@@ -773,6 +830,29 @@ void setCoverSource(std::function<std::string(const std::string &)> source) {
     SDL_UnlockMutex(coverLock);
 }
 
+void preloadCover(const std::string &id, const std::string &data) {
+    if (id.empty() || !coverLock) return;
+    SDL_LockMutex(coverLock);
+    auto it = covers.find(id);
+    if (it != covers.end() && it->second.state == Cover::Loaded) {
+        SDL_UnlockMutex(coverLock);
+        return;
+    }
+    SDL_UnlockMutex(coverLock);
+    SDL_Surface *surface = decodeCoverSurface(data);
+    if (!surface) return;
+    SDL_LockMutex(coverLock);
+    auto &c = covers[id];
+    if (c.state == Cover::Loaded || c.texture) {
+        SDL_FreeSurface(surface);
+    } else {
+        c.surface = surface;
+        c.state = Cover::Loaded;
+        c.used = frame;
+    }
+    SDL_UnlockMutex(coverLock);
+}
+
 static bool dialog(const std::string &title, const std::string &body, const std::string &yes, const std::string &no) {
     Screen s;
     while (s.begin()) {
@@ -889,7 +969,15 @@ Result list(const std::string &title, const std::vector<Choice> &items, int star
             fill(r, on ? RAISED : PANEL, 16);
             SDL_Color tone = c.tone == Choice::Good ? GOOD : c.tone == Choice::Bad ? BAD : DIM;
             const bool two = !c.detail.empty();
-            middle(c.title, r.x + 32, r.y + (two ? 32 : row / 2), LARGE, TEXT, Left, r.w - 64);
+            const int textRightPad = c.toggle >= 0 ? 116 : 64;
+            middle(c.title, r.x + 32, r.y + (two ? 32 : row / 2), LARGE, TEXT, Left, r.w - textRightPad);
+            if (c.toggle >= 0) {
+                const bool enabled = (c.toggle == 1);
+                SDL_Rect sw{r.x + r.w - 92, r.y + (row - 34) / 2, 62, 34};
+                fill(sw, enabled ? GOOD : TRACK, 17);
+                const int kx = enabled ? (sw.x + sw.w - 29) : (sw.x + 5);
+                fill({kx, sw.y + 5, 24, 24}, TEXT, 12);
+            }
             if (c.percent >= 0) {
                 bar({r.x + r.w - 372, r.y + 62, 340, 14}, c.percent / 100.0);
                 middle(c.detail, r.x + 32, r.y + 70, SMALL, tone, Left, r.w - 440);
@@ -901,7 +989,7 @@ Result list(const std::string &title, const std::vector<Choice> &items, int star
         if (first) s.reveal(true);
         if (items.empty()) text(empty, W / 2, 300, LARGE, DIM, Center, 900, true);
         std::vector<Hint> hints;
-        if (tab != NoTab) hints.push_back({R, "L R", "Switch page"});
+        if (tab != NoTab) hints.push_back({R, "L R", "Tabs"});
         if (tab == InstalledTab) hints.push_back({Y, "Y", "Refresh"});
         if (!items.empty()) hints.push_back({A, "A", "Select"});
         if (tab == NoTab) hints.push_back({B, "B", "Back"});
@@ -916,20 +1004,47 @@ Result list(const std::string &title, const std::vector<Choice> &items, int star
     return {};
 }
 
+static std::string canonicalRegion(const std::string &raw) {
+    const std::string k = lower(raw);
+    if (k.empty()) return "";
+    if (k == "usa" || k == "us" || k == "na" || k == "north america" || k == "ntsc") return "USA";
+    if (k == "eur" || k == "eu" || k == "europe" || k == "pal") return "Europe";
+    if (k == "jpn" || k == "jp" || k == "japan") return "Japan";
+    if (k == "kor" || k == "kr" || k == "korea") return "Korea";
+    if (k == "aus" || k == "au" || k == "australia") return "Australia";
+    if (k == "wld" || k == "world") return "World";
+    if (k == "twn" || k == "taiwan") return "Taiwan";
+    if (k == "hkg" || k == "hong kong") return "Hong Kong";
+    if (k == "chn" || k == "china") return "China";
+    if (k == "bra" || k == "brazil") return "Brazil";
+    if (k == "rus" || k == "russia") return "Russia";
+    if (k == "deu" || k == "ger" || k == "germany") return "Germany";
+    if (k == "fra" || k == "france") return "France";
+    if (k == "esp" || k == "spa" || k == "spain") return "Spain";
+    if (k == "ita" || k == "italy") return "Italy";
+    if (k == "nld" || k == "hol" || k == "netherlands") return "Netherlands";
+    if (k == "gbr" || k == "uk" || k == "united kingdom") return "UK";
+    if (k == "swe" || k == "scandinavia") return "Scandinavia";
+    return raw;
+}
+
 static std::string regionName(const std::string &id) {
     if (id.size() < 4) return "";
     switch (id[3]) {
     case 'E': return "USA";
     case 'N': return "USA";
     case 'P': return "Europe";
-    case 'X': case 'Y': case 'Z': case 'D': case 'F': case 'S': case 'I': case 'H': case 'U': return "Europe";
+    case 'X': case 'Y': case 'Z': case 'D': case 'F': case 'S': case 'I': case 'H': return "Europe";
+    case 'U': return "Australia";
     case 'J': return "Japan";
     case 'K': case 'Q': case 'T': return "Korea";
     default: return "";
     }
 }
 
-static std::string gameRegion(const Game &g) { return g.region.empty() ? regionName(g.id) : g.region; }
+static std::string gameRegion(const Game &g) {
+    return g.region.empty() ? regionName(g.id) : canonicalRegion(g.region);
+}
 static const std::string &coverKey(const Game &g) { return g.cover.empty() ? g.id : g.cover; }
 
 Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, const std::string &emptyText) {
@@ -937,6 +1052,15 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
     while (alive) {
         std::vector<int> shown;
         std::string wanted = lower(state.search);
+        const bool installedView = (tab == InstalledTab);
+        if (!installedView && !state.genre.empty()) {
+            const std::string norm = canonicalGenre(state.genre);
+            if (!norm.empty()) state.genre = norm;
+        }
+        if (!state.region.empty()) {
+            const std::string norm = canonicalRegion(state.region);
+            if (!norm.empty()) state.region = norm;
+        }
         for (int i = 0; i < (int) games.size(); i++) {
             const std::string favKey = games[i].id.empty() ? games[i].key : games[i].id;
             if (state.favoritesOnly && state.favorites.find(favKey) == state.favorites.end()) continue;
@@ -946,7 +1070,7 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             if (state.hideApps && games[i].app) continue;
             if (state.hideVC && games[i].vc) continue;
             if (state.hideOversized && games[i].size >= 4000000000ull) continue;
-            auto genres = split(games[i].genre);
+            auto genres = installedView ? split(games[i].genre) : normalizeGenres(games[i].genre);
             if (!state.genre.empty() && std::find(genres.begin(), genres.end(), state.genre) == genres.end()) continue;
             if (!state.region.empty() && gameRegion(games[i]) != state.region) continue;
             if (lower(games[i].title + " " + games[i].id).find(wanted) == std::string::npos) continue;
@@ -974,6 +1098,29 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
                         fill(grow(cover, 6), ACCENT, 12);
                     }
                     drawCover(coverKey(g), g.title, cover);
+                    const std::string favKey = g.id.empty() ? g.key : g.id;
+                    if (state.favorites.find(favKey) != state.favorites.end()) {
+                        // Crisp small gold star badge on top-right corner of favorited cover tiles.
+                        const float cx = (float) (cover.x + cover.w - 18);
+                        const float cy = (float) (cover.y + 18);
+                        fill({cover.x + cover.w - 32, cover.y + 4, 28, 28}, DARK, 14);
+                        const float outerR = 9.0f, innerR = 4.0f;
+                        const SDL_Color col = rgb(0xF5B942);
+                        SDL_Vertex verts[11];
+                        verts[0] = {{cx, cy}, col, {0, 0}};
+                        for (int i = 0; i < 10; i++) {
+                            const float rad = (i % 2 == 0) ? outerR : innerR;
+                            const float ang = (-90.0f + i * 36.0f) * 3.14159265f / 180.0f;
+                            verts[i + 1] = {{cx + std::cos(ang) * rad, cy + std::sin(ang) * rad}, col, {0, 0}};
+                        }
+                        int indices[30];
+                        for (int i = 0; i < 10; i++) {
+                            indices[i * 3 + 0] = 0;
+                            indices[i * 3 + 1] = i + 1;
+                            indices[i * 3 + 2] = (i == 9) ? 1 : (i + 2);
+                        }
+                        SDL_RenderGeometry(renderer, nullptr, verts, 11, indices, 30);
+                    }
                     middle(g.title, cover.x + cover.w / 2, top + n / columns * cellH + coverH + 32, SMALL, on ? TEXT : DIM, Center,
                            cellW - 12);
                 }
@@ -995,13 +1142,20 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             std::string count = std::to_string(shown.size()) + (shown.size() == 1 ? " game" : " games");
             middle(filter.empty() ? count : filter + ": " + count, W - 40, HEADER / 2, SMALL, filter.empty() ? DIM : ACCENT, Right, 560);
 
-            std::vector<Hint> hints{{R, "L R", "Switch page"}};
+            std::vector<Hint> hints{{R, "L R", "Tabs"}, {ZR, "ZL ZR", "Page"}};
             if (!filter.empty()) hints.push_back({B, "B", "Show all"});
-            hints.push_back({MINUS, "-", "Region"});
-            hints.push_back({X, "X", "Genre"});
+            hints.push_back({X, "X", "Filters"});
             hints.push_back({Y, "Y", "Search"});
             hints.push_back({A, "A", "Select"});
             s.hints(hints);
+            if (s.pressed(ZL) && !shown.empty()) {
+                s.focus = std::max(0, s.focus - columns * 2);
+                s.reveal();
+            }
+            if (s.pressed(ZR) && !shown.empty()) {
+                s.focus = std::min((int) shown.size() - 1, s.focus + columns * 2);
+                s.reveal();
+            }
             search = s.pressed(Y);
             genre = s.pressed(X);
             region = s.pressed(MINUS);
@@ -1015,7 +1169,7 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             s.end();
             if (out.index >= 0 || out.tab != NoTab) return out;
         }
-        if (clear) state.search.clear(), state.genre.clear(), state.region.clear(), state.favoritesOnly = false, state.hideDemos = false, state.hideApps = false, state.hideVC = false, state.hideOversized = false;
+        if (clear) state.search.clear(), state.genre.clear(), state.region.clear(), state.favoritesOnly = false;
         if (search) keyboard("Search", "Part of a game's title or ID. Leave it empty to show every game.", state.search, 40);
         if (region) {
             std::set<std::string> names;
@@ -1034,70 +1188,88 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             if (pick > 0) state.region = *std::next(names.begin(), pick - 1);
         }
         if (genre) {
-            bool anyDemo = false, anyApp = false, anyVC = false;
-            std::set<std::string> names;
-            for (auto &g : games) {
-                if (g.demo) anyDemo = true;
-                if (g.app) anyApp = true;
-                if (g.vc) anyVC = true;
-                for (auto &n : split(g.genre)) names.insert(n);
+            if (installedView) {
+                std::set<std::string> names;
+                for (auto &g : games)
+                    for (auto &n : split(g.genre)) names.insert(n);
+                std::vector<Choice> choices{{"All consoles"}};
+                int at = 0, gi = 0;
+                for (auto &n : names) {
+                    if (n == state.genre) at = 1 + gi;
+                    choices.push_back({(char) SDL_toupper(n[0]) + n.substr(1)});
+                    gi++;
+                }
+                const int pick = list("Console", choices, at).index;
+                if (pick == 0) state.genre.clear();
+                else if (pick > 0) state.genre = *std::next(names.begin(), pick - 1);
+            } else {
+                std::set<std::string> genreNames, regionNames;
+                for (auto &g : games) {
+                    for (auto &n : normalizeGenres(g.genre)) genreNames.insert(n);
+                    std::string r = gameRegion(g);
+                    if (!r.empty()) regionNames.insert(r);
+                }
+                auto sw = [](bool on, const std::string &lbl, const std::string &det) -> Choice {
+                    return {lbl, det, -1, on ? Choice::Good : Choice::Normal, on ? 1 : 0};
+                };
+                int at = 0;
+                while (alive) {
+                    enum Act { Region, Genre, Fav, ClearAll };
+                    std::vector<Choice> choices;
+                    std::vector<Act> acts;
+                    auto add = [&](Act a, Choice c) {
+                        choices.push_back(std::move(c));
+                        acts.push_back(a);
+                    };
+                    if (!regionNames.empty())
+                        add(Region, {"Region", state.region.empty() ? "All regions" : state.region});
+                    if (!genreNames.empty())
+                        add(Genre, {"Genre", state.genre.empty() ? "All genres" : state.genre});
+                    add(Fav, sw(state.favoritesOnly, "Favorites only", "Show only starred games."));
+                    const bool anyActive = state.favoritesOnly || !state.genre.empty() || !state.region.empty() ||
+                                           !state.search.empty();
+                    if (anyActive) add(ClearAll, {"Clear filters", "Show all games.", -1, Choice::Bad});
+
+                    const Result fr = list("Filters", choices, at);
+                    if (fr.index < 0) break;
+                    at = fr.focus;
+                    switch (acts[fr.index]) {
+                    case Region: {
+                        std::vector<Choice> rc{{"All regions"}};
+                        int rat = 0, ri = 0;
+                        for (auto &n : regionNames) {
+                            if (n == state.region) rat = 1 + ri;
+                            rc.push_back({n});
+                            ri++;
+                        }
+                        const int rp = list("Region", rc, rat).index;
+                        if (rp == 0) state.region.clear();
+                        else if (rp > 0) state.region = *std::next(regionNames.begin(), rp - 1);
+                        break;
+                    }
+                    case Genre: {
+                        std::vector<Choice> gc{{"All genres"}};
+                        int gat = 0, gi = 0;
+                        for (auto &n : genreNames) {
+                            if (n == state.genre) gat = 1 + gi;
+                            gc.push_back({(char) SDL_toupper(n[0]) + n.substr(1)});
+                            gi++;
+                        }
+                        const int gp = list("Genre", gc, gat).index;
+                        if (gp == 0) state.genre.clear();
+                        else if (gp > 0) state.genre = *std::next(genreNames.begin(), gp - 1);
+                        break;
+                    }
+                    case Fav: state.favoritesOnly = !state.favoritesOnly; break;
+                    case ClearAll:
+                        state.search.clear();
+                        state.genre.clear();
+                        state.region.clear();
+                        state.favoritesOnly = false;
+                        break;
+                    }
+                }
             }
-            const bool installedView = (tab == InstalledTab);
-            std::vector<Choice> choices{{installedView ? "All consoles" : "All genres"}};
-            int favIdx = -1;
-            if (!installedView) {
-                favIdx = (int) choices.size();
-                choices.push_back({state.favoritesOnly ? "Favorites (active)" : "Favorites only"});
-            }
-            int demoIdx = -1, appIdx = -1, vcIdx = -1, overIdx = -1, instIdx = -1;
-            if (anyDemo || tab == GamesTab) {
-                demoIdx = (int) choices.size();
-                choices.push_back({std::string(state.hideDemos ? "[x] " : "[ ] ") +
-                                       (tab == GamesTab ? "Hide demos & prototypes" : "Hide demos"),
-                                   tab == GamesTab ? "Hide demos, kiosks, samples and prototypes."
-                                                   : "Hide demos, trials, betas and event previews.",
-                                   -1, state.hideDemos ? Choice::Good : Choice::Normal});
-            }
-            if (anyApp) {
-                appIdx = (int) choices.size();
-                choices.push_back({std::string(state.hideApps ? "[x] " : "[ ] ") + "Hide apps",
-                                   "Hide streaming, media and utility apps.", -1,
-                                   state.hideApps ? Choice::Good : Choice::Normal});
-            }
-            if (anyVC) {
-                vcIdx = (int) choices.size();
-                choices.push_back({std::string(state.hideVC ? "[x] " : "[ ] ") + "Hide Virtual Console",
-                                   "Hide NES, SNES, N64, GBA, DS and Wii VC.", -1,
-                                   state.hideVC ? Choice::Good : Choice::Normal});
-            }
-            if (tab == GamesTab) {
-                overIdx = (int) choices.size();
-                choices.push_back({std::string(state.hideOversized ? "[x] " : "[ ] ") + "Hide oversized (> 4 GB)",
-                                   "Hide Wii games too large for a single FAT32 file.", -1,
-                                   state.hideOversized ? Choice::Good : Choice::Normal});
-            }
-            if (!installedView) {
-                instIdx = (int) choices.size();
-                choices.push_back({std::string(state.hideInstalled ? "[x] " : "[ ] ") + "Hide installed",
-                                   "Hide games already installed on this console.", -1,
-                                   state.hideInstalled ? Choice::Good : Choice::Normal});
-            }
-            const int genreStart = (int) choices.size();
-            int at = (!installedView && state.favoritesOnly) ? favIdx : 0, gi = 0;
-            for (auto &n : names) {
-                if (!state.favoritesOnly && n == state.genre) at = genreStart + gi;
-                choices.push_back({(char) SDL_toupper(n[0]) + n.substr(1)});
-                gi++;
-            }
-            int pick = list(installedView ? "Console" : "Filter", choices, at).index;
-            if (pick == 0) state.genre.clear(), state.favoritesOnly = false;
-            else if (pick == favIdx) state.favoritesOnly = !state.favoritesOnly, state.genre.clear();
-            else if (pick == demoIdx) state.hideDemos = !state.hideDemos;
-            else if (pick == appIdx) state.hideApps = !state.hideApps;
-            else if (pick == vcIdx) state.hideVC = !state.hideVC;
-            else if (pick == overIdx) state.hideOversized = !state.hideOversized;
-            else if (pick == instIdx) state.hideInstalled = !state.hideInstalled;
-            else if (pick >= genreStart) state.genre = *std::next(names.begin(), pick - genreStart), state.favoritesOnly = false;
         }
     }
     return {};
@@ -1240,7 +1412,15 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         // Genre + players + size subtitle
         int iy = mainCard.y + 78;
         std::string metaLine;
-        if (!game.genre.empty()) metaLine = game.genre;
+        if (!game.genre.empty()) {
+            const auto normG = normalizeGenres(game.genre);
+            if (!normG.empty()) {
+                for (size_t i = 0; i < normG.size() && i < 3; i++)
+                    metaLine += (i ? ", " : "") + normG[i];
+            } else {
+                metaLine = game.genre;
+            }
+        }
         if (!players.empty()) metaLine += (metaLine.empty() ? "" : "  ·  ") + players + " player" + (players == "1" ? "" : "s");
         if (game.size > 0) metaLine += (metaLine.empty() ? "" : "  ·  ") + sizeText(game.size);
         if (!metaLine.empty()) {
@@ -1312,20 +1492,18 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         bool variantHit = versionRow && selectorRow(96, "Version", variant, ACCENT);
         bool modeHit = modeRow && selectorRow(97, "Controller", shortMode(modes[mode]), TEXT);
 
-        // Bottom primary action bar (Favorite moved to the star icon top-right next to Details).
+        // Bottom primary action bar (Favorite moved to the star icon top-right next to Details). One action for
+        // downloadable titles: "Download" adds the game to the Downloads list; pressing it again removes it.
         bool queueHit = false, go = false;
         if (remote) {
-            SDL_Rect qBtn{mainCard.x + 30, mainCard.y + mainCard.h - 74, 210, 56};
-            SDL_Rect goBtn{mainCard.x + 254, mainCard.y + mainCard.h - 74, mainCard.w - 284, 56};
-            queueHit = s.button(98, qBtn, inQueue ? "Queued" : "Add to queue", false, NORMAL) || s.pressed(Y);
-            go = s.button(100, goBtn, "Download now", true, LARGE) || s.pressed(PLUS);
+            SDL_Rect dlBtn{mainCard.x + 30, mainCard.y + mainCard.h - 74, mainCard.w - 60, 56};
+            queueHit = s.button(100, dlBtn, inQueue ? "In Downloads \u2713" : "Download", true, LARGE) || s.pressed(PLUS);
         } else {
             SDL_Rect goBtn{mainCard.x + 30, mainCard.y + mainCard.h - 74, mainCard.w - 60, 56};
             go = s.button(100, goBtn, "Convert and install", true, LARGE) || s.pressed(PLUS);
         }
 
-        std::vector<Hint> hints{{PLUS, "+", remote ? "Download" : "Install"}};
-        if (remote) hints.push_back({Y, "Y", inQueue ? "Unqueue" : "Queue"});
+        std::vector<Hint> hints{{PLUS, "+", remote ? (inQueue ? "Remove" : "Download") : "Install"}};
         hints.push_back({X, "X", isFavorite ? "Unfavorite" : "Favorite"});
         hints.push_back({A, "A", "Select"});
         hints.push_back({B, "B", "Back"});
@@ -1478,6 +1656,59 @@ void splashRun(const std::string &status, const std::function<void()> &action) {
     }
     SDL_WaitThread(t, nullptr);
     if (task.error) std::rethrow_exception(task.error);
+}
+
+void launchScreen(const std::string &subtitle, const std::function<void()> &action) {
+    if (!renderer) {
+        action();
+        return;
+    }
+    job.cancel = !alive;
+    job.finished = false;
+    job.error = nullptr;
+    job.action = &action;
+    SDL_LockMutex(job.lock);
+    job.text.clear();
+    job.details = {};
+    job.done = 0;
+    job.total = 100;
+    job.step = -1;
+    SDL_UnlockMutex(job.lock);
+    SDL_Thread *thread = SDL_CreateThreadWithStackSize(runJob, "launch", 512 * 1024, nullptr);
+    if (!thread) {
+        action();
+        return;
+    }
+    double shownPct = 0.0;
+    Screen s;
+    while (!job.finished) {
+        if (!s.begin()) {
+            job.cancel = true;
+            break;
+        }
+
+        SDL_LockMutex(job.lock);
+        const uint64_t d = job.done, t = job.total;
+        SDL_UnlockMutex(job.lock);
+        const double targetPct = t ? std::clamp((double) d / (double) t, 0.0, 1.0) : 0.0;
+        shownPct += (targetPct - shownPct) * 0.12; // smooth ease-out fill, zero jerky jumps
+
+        SDL_SetRenderDrawColor(renderer, BACK.r, BACK.g, BACK.b, 255);
+        SDL_RenderClear(renderer);
+
+        // Soft centered wordmark + single fluid accent progress bar.
+        middle("WiiBeam", W / 2, H / 2 - 44, TITLE, TEXT, Center);
+        const int bw = 260;
+        const int bx = W / 2 - bw / 2, by = H / 2 + 8;
+        fill({bx, by, bw, 4}, RAISED, 2);
+        const int fw = std::max(12, (int) (bw * std::max(0.05, shownPct)));
+        fill({bx, by, fw, 4}, ACCENT, 2);
+        if (!subtitle.empty()) middle(subtitle, W / 2, H / 2 + 46, SMALL, DIM, Center);
+
+        s.end();
+    }
+    SDL_WaitThread(thread, nullptr);
+    if (job.error) std::rethrow_exception(job.error);
 }
 
 void work(const std::string &title, const std::function<void()> &action, const std::string &stopLabel, const std::string &coverId) {

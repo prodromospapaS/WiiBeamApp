@@ -29,6 +29,7 @@ struct Choice {
     std::string title, detail = {};
     int percent = -1; // 0-100 shows a progress bar
     enum Tone { Normal, Good, Bad } tone = Normal;
+    int toggle = -1; // -1 = none, 0 = Off switch, 1 = On switch
 };
 
 // The main pages share a tab bar. Other lists have none.
@@ -78,6 +79,8 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
 
 // Covers are fetched on their own thread. The source returns PNG data, or nothing if there is no cover.
 void setCoverSource(std::function<std::string(const std::string &gameId)> source);
+// Decode an already-cached cover image into the UI texture queue (safe from a background thread; never blocks on I/O).
+void preloadCover(const std::string &gameId, const std::string &data);
 
 // Text as a picture, for the boot screens. Only call this from the main thread. The caller frees it.
 SDL_Surface *textImage(const std::string &s, int width);
@@ -88,6 +91,8 @@ bool stopCovers(uint32_t limitMs = 1000); // false if a thread was left running
 void splash(const std::string &status = "Loading...");
 // Run a startup step on a background thread while keeping the splash spinner animating smoothly.
 void splashRun(const std::string &status, const std::function<void()> &action);
+// Minimalist full-screen launch screen with a fluid progress bar (pass 0..100 via report).
+void launchScreen(const std::string &subtitle, const std::function<void()> &action);
 
 // Run something slow on a second thread while the screen stays responsive. Exceptions come back to the caller.
 // A progress screen appears if it takes more than a moment. An empty stopLabel means it cannot be stopped.
