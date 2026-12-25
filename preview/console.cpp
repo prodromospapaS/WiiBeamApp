@@ -33,6 +33,7 @@ Keys keys() { return {}; }
 
 uint64_t freeSpace(const std::string &) { return 12000000000; }
 bool sdSpace(uint64_t &free, uint64_t &total) {
+    SDL_Delay(800); // slow, as on the console
     free = 12000000000;
     total = 15931539456; // a typical "16 GB" card
     return true;

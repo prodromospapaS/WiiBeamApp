@@ -409,6 +409,68 @@ void runFrameHook() {
     inside = false;
 }
 
+struct StepStyle {
+    const char *label;
+    const char *col1;
+    const char *col2;
+    const char *col3;
+    SDL_Color accent;
+};
+
+const StepStyle &stepStyle(int step) {
+    static const StepStyle STYLES[5] = {
+        {"Download", "DOWNLOADED", "SPEED", "SOURCE", rgb(0x00B4F0)}, // cyan
+        {"Extract", "EXTRACTED", "SPEED", "STEP", rgb(0xF5B942)},     // amber
+        {"Prepare", "PROGRESS", "STATUS", "TARGET", rgb(0xA78BFA)},   // violet
+        {"Convert", "CONVERTED", "SPEED", "OUTPUT", rgb(0x2DD4BF)},   // teal
+        {"Install", "PROGRESS", "TARGET", "STATUS", rgb(0x74DE92)},   // green
+    };
+    return STYLES[std::clamp(step, 0, 4)];
+}
+
+// Progress of the background download along the bottom left: name, step and time left over a bar with its percentage.
+void drawBackgroundStatus(int x, int width) {
+    SDL_LockMutex(bgJob.lock);
+    const std::string name = bgJob.name;
+    std::string eta = bgJob.details.eta;
+    const uint64_t done = bgJob.done, total = bgJob.total;
+    const int step = bgJob.step;
+    SDL_UnlockMutex(bgJob.lock);
+
+    const bool isWiiU = step >= 10;
+    const int at = isWiiU ? step - 10 : step;
+    const SDL_Color accent = stepStyle(isWiiU ? (at > 0 ? 4 : 0) : std::max(at, 0)).accent;
+    if (eta == "—" || eta == "Measuring..." || eta == "0s") eta.clear();
+    std::string info = bgJob.cancel ? "Cancelling" : at < 0 ? "Getting ready"
+                                                   : "Step " + std::to_string(at + 1) + "/" + (isWiiU ? "2" : "5");
+    if (at >= 0 && !bgJob.cancel && !eta.empty()) info += "  ·  " + eta + " left";
+
+    const int w = std::min(480, width), infoW = textWidth(info, SMALL), top = H - FOOTER;
+    middle(name, x, top + 18, SMALL, TEXT, Left, std::max(60, w - infoW - 20));
+    middle(info, x + w, top + 18, SMALL, DIM, Right);
+
+    const SDL_Rect r{x, top + 35, w, 23};
+    fill(r, TRACK, r.h / 2);
+    if (bgJob.cancel) return;
+    if (!total) { // a sliding piece says "busy" while the length is unknown
+        const int piece = w / 5;
+        fill({x + (int) (SDL_GetTicks() / 3 % (Uint32) (w - piece)), r.y, piece, r.h}, accent, r.h / 2);
+        return;
+    }
+    const int filled = std::max(r.h, (int) (w * std::min(1.0, (double) done / (double) total)));
+    fill({x, r.y, filled, r.h}, accent, r.h / 2);
+    // The percentage is dark where the bar is filled and light where it is not, so it can always be read.
+    const std::string percent = std::to_string(std::min(done, total) * 100 / total) + "%";
+    const SDL_Rect left{x, r.y, filled, r.h}, right{x + filled, r.y, w - filled, r.h};
+    if (right.w > 0) {
+        SDL_RenderSetClipRect(renderer, &right);
+        middle(percent, x + w / 2, r.y + r.h / 2 - 1, SMALL, TEXT, Center);
+    }
+    SDL_RenderSetClipRect(renderer, &left);
+    middle(percent, x + w / 2, r.y + r.h / 2 - 1, SMALL, DARK, Center);
+    SDL_RenderSetClipRect(renderer, nullptr);
+}
+
 struct Hint {
     uint32_t key;
     const char *glyph;
@@ -542,14 +604,7 @@ public:
         const int artDone = artworkDoneCount.load();
         const int availW = x - 36; // never overlap the right-side button hints
         if (bgJob.active && showBackgroundBar && availW >= 80) {
-            SDL_LockMutex(bgJob.lock);
-            const std::string name = bgJob.name;
-            const double part = bgJob.total ? std::min(1.0, (double) bgJob.done / (double) bgJob.total) : 0;
-            SDL_UnlockMutex(bgJob.lock);
-            const int bw = std::min(360, availW);
-            middle(name, 24, H - FOOTER + 22, SMALL, TEXT, Left, bw);
-            fill({24, H - 16, bw, 6}, TRACK, 3);
-            if (part > 0) fill({24, H - 16, std::max(6, (int) (bw * part)), 6}, ACCENT, 3);
+            drawBackgroundStatus(24, availW);
         } else if (artTotal > 0 && artDone < artTotal && availW >= 80) {
             std::string status = "Downloading artwork " + std::to_string(artDone) + "/" + std::to_string(artTotal);
             if (textWidth(status, SMALL) > availW) status = "Artwork " + std::to_string(artDone) + "/" + std::to_string(artTotal);
@@ -618,6 +673,7 @@ private:
 const char *TABS[] = {"Wii", "Wii U", "Installed", "Downloads", "Settings"};
 constexpr int TAB_COUNT = 5;
 std::atomic<size_t> queueBadgeCount{0};
+int tabsEnd = 0; // where the tabs stop, so a page can write next to them
 
 // Returns the tab the user switched to, or NoTab.
 int tabBar(Screen &s, int current) {
@@ -636,6 +692,7 @@ int tabBar(Screen &s, int current) {
         if (i == current) fill({x + 16, HEADER - 7, w - 32, 7}, ACCENT, 3);
         x += w;
     }
+    tabsEnd = x;
     if (s.pressed(L)) chosen = (current + TAB_COUNT - 1) % TAB_COUNT;
     if (s.pressed(R)) chosen = (current + 1) % TAB_COUNT;
     return chosen == current ? (int) ui::NoTab : chosen;
@@ -1100,8 +1157,7 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
         for (int i = 0; i < (int) games.size(); i++) {
             const std::string favKey = games[i].id.empty() ? games[i].key : games[i].id;
             if (state.favoritesOnly && state.favorites.find(favKey) == state.favorites.end()) continue;
-            if (state.hideInstalled && !games[i].id.empty() && state.installed.find(games[i].id) != state.installed.end())
-                continue;
+            if (state.hideInstalled && games[i].installed) continue;
             if (state.hideDemos && games[i].demo) continue;
             if (state.hideApps && games[i].app) continue;
             if (state.hideVC && games[i].vc) continue;
@@ -1176,7 +1232,13 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             if (!state.genre.empty()) filter += (filter.empty() ? "" : ", ") + state.genre;
             if (!state.region.empty()) filter += (filter.empty() ? "" : ", ") + state.region;
             std::string count = std::to_string(shown.size()) + (shown.size() == 1 ? " game" : " games");
-            middle(filter.empty() ? count : filter + ": " + count, W - 40, HEADER / 2, SMALL, filter.empty() ? DIM : ACCENT, Right, 560);
+            const int room = W - 40 - tabsEnd - 16;
+            if (filter.empty()) {
+                middle(count, W - 40, HEADER / 2, SMALL, DIM, Right, room);
+            } else { // two lines, so a long filter is shortened and the count stays readable
+                middle(filter, W - 40, HEADER / 2 - 16, SMALL, ACCENT, Right, room);
+                middle(count, W - 40, HEADER / 2 + 15, SMALL, DIM, Right, room);
+            }
 
             std::vector<Hint> hints{{R, "L R", "Tabs"}, {ZR, "ZL ZR", "Page"}};
             if (!filter.empty()) hints.push_back({B, "B", "Show all"});
@@ -1322,7 +1384,7 @@ static void drawPill(int x, int y, const std::string &labelText, SDL_Color bg, S
 GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes, int start,
                         bool isFavorite, bool isInstalled, uint64_t sdFreeBytes,
                         const std::string &players, const std::string &synopsis, bool remote, const std::string &variant,
-                        const std::function<bool()> &queued) {
+                        const std::function<DownloadState()> &download) {
     (void) sdFreeBytes; // free-space readout was removed from the page
     Screen s;
     int mode = std::clamp(start, 0, std::max(0, (int) modes.size() - 1));
@@ -1366,7 +1428,9 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
     double synScroll = 0;
 
     while (s.begin()) {
-        const bool inQueue = queued && queued();
+        const DownloadState state = download ? download() : DownloadState::None;
+        const bool inQueue = state == DownloadState::Waiting || state == DownloadState::Downloading;
+        const bool canPress = inQueue || state == DownloadState::None;
         s.title(game.title);
 
         // Left card: cover art + clean pill badges
@@ -1534,13 +1598,31 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         bool queueHit = false, go = false;
         if (remote) {
             SDL_Rect dlBtn{mainCard.x + 30, mainCard.y + mainCard.h - 74, mainCard.w - 60, 56};
-            queueHit = s.button(100, dlBtn, inQueue ? "In Downloads" : "Download", !inQueue, LARGE) || s.pressed(PLUS);
+            const char *label = state == DownloadState::Checking      ? ""
+                                : state == DownloadState::Waiting     ? "In queue"
+                                : state == DownloadState::Downloading ? "Downloading"
+                                : state == DownloadState::Installing  ? "Installing"
+                                : state == DownloadState::Cancelling  ? "Cancelling..."
+                                                                      : "Download";
+            const bool strong = state == DownloadState::None || state == DownloadState::Checking;
+            queueHit = (s.button(100, dlBtn, label, strong, LARGE) || s.pressed(PLUS)) && canPress;
+            if (state == DownloadState::Checking) // three pulsing dots while the free space is read
+                for (int i = 0; i < 3; i++) {
+                    const double wave = std::sin(SDL_GetTicks() / 160.0 - i * 0.9);
+                    const int d = 10 + (int) std::lround(4 * wave);
+                    fill({dlBtn.x + dlBtn.w / 2 + (i - 1) * 28 - d / 2, dlBtn.y + (dlBtn.h - d) / 2, d, d}, DARK, d / 2);
+                }
         } else {
             SDL_Rect goBtn{mainCard.x + 30, mainCard.y + mainCard.h - 74, mainCard.w - 60, 56};
             go = s.button(100, goBtn, "Convert and install", true, LARGE) || s.pressed(PLUS);
         }
 
-        std::vector<Hint> hints{{PLUS, "+", remote ? (inQueue ? "Remove" : "Download") : "Install"}};
+        std::vector<Hint> hints;
+        if (canPress)
+            hints.push_back({PLUS, "+", !remote                                 ? "Install"
+                                        : state == DownloadState::Waiting     ? "Remove"
+                                        : state == DownloadState::Downloading ? "Cancel"
+                                                                              : "Download"});
         hints.push_back({X, "X", isFavorite ? "Unfavorite" : "Favorite"});
         hints.push_back({A, "A", "Select"});
         hints.push_back({B, "B", "Back"});
@@ -1556,25 +1638,6 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         if (go) return {mode, false, false, false, false};
     }
     return {-1, false, false, false};
-}
-
-struct StepStyle {
-    const char *label;
-    const char *col1;
-    const char *col2;
-    const char *col3;
-    SDL_Color accent;
-};
-
-const StepStyle &stepStyle(int step) {
-    static const StepStyle STYLES[5] = {
-        {"Download", "DOWNLOADED", "SPEED", "SOURCE", rgb(0x00B4F0)}, // cyan
-        {"Extract", "EXTRACTED", "SPEED", "STEP", rgb(0xF5B942)},     // amber
-        {"Prepare", "PROGRESS", "STATUS", "TARGET", rgb(0xA78BFA)},   // violet
-        {"Convert", "CONVERTED", "SPEED", "OUTPUT", rgb(0x2DD4BF)},   // teal
-        {"Install", "PROGRESS", "TARGET", "STATUS", rgb(0x74DE92)},   // green
-    };
-    return STYLES[std::clamp(step, 0, 4)];
 }
 
 void drawStepRail(int x, int y, int width, int activeStep, int totalSteps = 5) {
@@ -1656,6 +1719,12 @@ void endBackgroundItem() {
     engineThread = 0;
 }
 void cancelBackgroundItem() { bgJob.cancel = true; }
+bool backgroundInstalling() {
+    SDL_LockMutex(bgJob.lock);
+    const bool installing = bgJob.step == 4 || bgJob.step == 11;
+    SDL_UnlockMutex(bgJob.lock);
+    return installing;
+}
 bool isBackgroundItem() { return onEngineThread(); }
 void setFrameHook(std::function<void()> hook) { frameHook = std::move(hook); }
 
@@ -2015,6 +2084,26 @@ static void drawDownloadRow(const SDL_Rect &rc, const DownloadRow &r) {
     middle(failed ? "Failed" : done ? "Installed" : "Waiting", rc.x + rc.w - 32, rc.y + rc.h / 2, NORMAL, tone, Right, 160);
 }
 
+// The GamePad's screen goes off and the TV goes black until a button or the touch screen is used. Downloads go on.
+static void sleepScreen() {
+    // If the system takes over the screen meanwhile, such as for the HOME Menu, it has to be visible.
+    const SDL_EventFilter wake = [](void *, SDL_Event *e) {
+        if (e->type == SDL_APP_WILLENTERBACKGROUND || e->type == SDL_APP_DIDENTERBACKGROUND) setGamepadScreen(true);
+        return 0;
+    };
+    SDL_AddEventWatch(wake, nullptr);
+    setGamepadScreen(false);
+    Screen s;
+    while (s.begin()) {
+        const bool used = in.pressed || in.tap; // only wakes the screen, and does nothing else
+        fill({0, 0, W, H}, {0, 0, 0, 255});
+        s.end();
+        if (used) break;
+    }
+    setGamepadScreen(true);
+    SDL_DelEventWatch(wake, nullptr);
+}
+
 Result downloads(const std::function<std::vector<DownloadRow>()> &provide,
                  const std::function<void(const DownloadsAction &)> &act) {
     struct BarOff {
@@ -2032,12 +2121,11 @@ Result downloads(const std::function<std::vector<DownloadRow>()> &provide,
         int content = 48;
         for (const auto &r : rows) content += height(r) + 14;
 
-        int hit = -1;
         int y = s.beginScroll({0, HEADER, W, H - HEADER - FOOTER}, content) + 28;
         for (int i = 0; i < n; i++) {
             const SDL_Rect rc{60, y, W - 120, height(rows[i])};
             y += rc.h + 14;
-            if (s.item(i, rc, true)) hit = i;
+            s.item(i, rc, true); // a touch only selects, so it never removes a game by accident
             if (rc.y > H || rc.y + rc.h < 0) continue;
             if (s.focus == i) fill(grow(rc, 5), ACCENT, 21);
             fill(rc, s.focus == i ? RAISED : PANEL, 16);
@@ -2047,6 +2135,11 @@ Result downloads(const std::function<std::vector<DownloadRow>()> &provide,
         s.endScroll();
 
         std::vector<Hint> hints{{R, "L R", "Tabs"}};
+        const bool busy = std::any_of(rows.begin(), rows.end(), [](const DownloadRow &r) {
+            return r.state == DownloadRow::Active || r.state == DownloadRow::Waiting;
+        });
+        if (busy) hints.push_back({X, "X", "Screen off"});
+        const bool sleep = busy && s.pressed(X);
         bool wanted = false;
         DownloadsAction action;
         if (!n) {
@@ -2058,24 +2151,22 @@ Result downloads(const std::function<std::vector<DownloadRow>()> &provide,
             action.id = r.id;
             auto offer = [&](DownloadsAction::Kind kind, uint32_t key, const char *glyph, const char *label) {
                 hints.push_back({key, glyph, label});
-                if (key == A ? hit == s.focus : s.pressed(key)) action.kind = kind, wanted = true;
+                if (s.pressed(key)) action.kind = kind, wanted = true;
             };
             if (r.state == DownloadRow::Active) {
-                SDL_LockMutex(bgJob.lock);
-                const bool installing = bgJob.step == 4 || bgJob.step == 11; // the system cannot stop an install
-                SDL_UnlockMutex(bgJob.lock);
-                if (!installing && !bgJob.cancel) offer(DownloadsAction::Cancel, A, "A", "Cancel");
+                if (!backgroundInstalling() && !bgJob.cancel) offer(DownloadsAction::Cancel, A, "A", "Cancel");
             } else if (r.state == DownloadRow::Waiting) {
                 if (s.focus > 0 && rows[s.focus - 1].state == DownloadRow::Waiting)
                     offer(DownloadsAction::MoveUp, Y, "Y", "Move up");
-                offer(DownloadsAction::Remove, X, "X", "Remove");
+                offer(DownloadsAction::Remove, A, "A", "Remove");
             } else {
                 if (r.state == DownloadRow::Failed) offer(DownloadsAction::Retry, Y, "Y", "Try again");
-                offer(DownloadsAction::Remove, X, "X", "Clear");
+                offer(DownloadsAction::Remove, A, "A", "Remove");
             }
         }
         s.hints(hints);
         s.end();
+        if (sleep) sleepScreen();
         if (wanted) {
             act(action);
             if (action.kind == DownloadsAction::MoveUp) s.focus--;

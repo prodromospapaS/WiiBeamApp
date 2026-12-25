@@ -20,7 +20,8 @@ work.mkdir()
 with zipfile.ZipFile(work / "game.zip", "w", zipfile.ZIP_STORED) as z:
     z.write(disc, "Wii Sports (USA).rvz")
 GAME = (work / "game.zip").read_bytes()
-FILES = [("Wii Sports (USA).zip", len(GAME)), ("Mario Kart Wii (USA).zip", 700_000_000), ("Big Game (USA).zip", 6_000_000_000)]
+FILES = [("Wii Sports (USA).zip", len(GAME)), ("Wii Sports (Europe).zip", len(GAME)),
+         ("Mario Kart Wii (USA).zip", 700_000_000), ("Big Game (USA).zip", 6_000_000_000)]
 CONTENTS = [2_000_000, 60_000_000]
 tmd = bytearray(0xB04 + 0x30 * len(CONTENTS))
 struct.pack_into(">H", tmd, 0x1DE, len(CONTENTS))

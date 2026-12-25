@@ -127,11 +127,14 @@ std::string downloadRoot(int loc) {
     return SD;
 }
 
+bool installedAnyRegion = true; // "Hide installed games" also hides the other regions of an installed game
+
 void saveSettings() {
     const std::string text = "base=" + baseFolder + "\nbase_name=" + baseName + "\nshutdown=" + (shutdownWhenDone ? "1" : "0") +
                              "\ntarget=" + std::to_string(defaultTarget) + "\ndownload_location=" + std::to_string(downloadLocation) +
                              "\nmode=" + defaultMode +
                              "\nhide_installed=" + (library.hideInstalled ? "1" : "0") +
+                             "\nhide_installed_regions=" + (installedAnyRegion ? "1" : "0") +
                              "\nfavorites=" + joined(library.favorites) +
                              "\ninstalled=" + joined(library.installed) + "\nkeep_downloads=" + (keepDownloads ? "1" : "0") +
                              "\nwiiu_favorites=" + joined(wiiuLibrary.favorites) + "\nwiiu_installed=" + joined(wiiuLibrary.installed) +
@@ -167,6 +170,7 @@ void loadSettings() {
         else if (k == "download_location") downloadLocation = std::clamp(atoi(v.c_str()), 0, 2);
         else if (k == "mode") defaultMode = v;
         else if (k == "hide_installed") library.hideInstalled = v == "1";
+        else if (k == "hide_installed_regions") installedAnyRegion = v == "1";
         else if (k == "favorites") library.favorites = set();
         else if (k == "installed") library.installed = set();
         else if (k == "keep_downloads") keepDownloads = false;
@@ -266,13 +270,6 @@ void loadQueue() {
         if (!q.key.empty()) downloadQueue.push_back(std::move(q));
     }
     ui::setQueueCount(downloadQueue.size());
-}
-
-bool isQueued(bool isWiiU, const std::string &key) {
-    std::lock_guard<std::mutex> guard(queueLock);
-    for (const auto &q : downloadQueue)
-        if (q.isWiiU == isWiiU && q.key == key) return true;
-    return false;
 }
 
 void enqueueDownload(const QueueItem &item) {
@@ -605,6 +602,7 @@ void installPackage(const Package &p, bool usb) {
 
 void stopWarmup();
 void stopInstalledScan();
+void stopSpaceCheck();
 void stopBasePrefetch();
 
 void shutdownApp(bool powerOff) {
@@ -614,6 +612,7 @@ void shutdownApp(bool powerOff) {
     exitLog("start", true);
     stopWarmup();
     stopInstalledScan();
+    stopSpaceCheck();
     stopDownloadEngine(); // before the prefetch, which it may be waiting for
     stopBasePrefetch();
     exitLog("freeing the screen");
@@ -959,15 +958,6 @@ bool chooseBase() {
     return true;
 }
 
-// Free space on the SD card, measured in the background (it can take a moment). UINT64_MAX if it is unknown.
-uint64_t sdFree() {
-    uint64_t free = UINT64_MAX, total = 0;
-    ui::work("SD card", [&] {
-        if (!console::sdSpace(free, total)) free = UINT64_MAX;
-    }, "");
-    return free;
-}
-
 std::mutex baseLock;               // baseFolder: written by the UI thread, read by the engine
 std::atomic<bool> baseFetched{false}; // the engine put a base in OWN_BASE; the UI thread saves it as the chosen one
 
@@ -1088,8 +1078,9 @@ void downloadAndInstall(const QueueItem &item) {
     installedDirty = true;
 }
 
-// The questions a game needs before it can install unattended. False if the user backs out.
-bool prepareWii(QueueItem &q) {
+// The questions a game needs before it can install unattended. False if the user backs out. `needed` is the free space
+// it takes on the SD card, or 0 if that does not matter.
+bool prepareWii(QueueItem &q, uint64_t &needed) {
     const archive::Disc &d = q.disc;
     if (!canInstall() || !chooseTarget(d.cleanTitle, q.usb)) return false;
     q.location = downloadLocation;
@@ -1102,9 +1093,24 @@ bool prepareWii(QueueItem &q) {
     }
     // The download and the disc image it holds are on the card together for a while. Every Wii disc image is
     // 4.7 GB, or 8.5 GB on two layers. Converting is checked again with the exact size.
-    const uint64_t needed = d.size + 4699979776ull + 64 * 1024 * 1024;
-    const uint64_t free = sdFree();
+    needed = d.size + 4699979776ull + 64 * 1024 * 1024;
+    return true;
+}
+
+bool prepareWiiU(QueueItem &q, uint64_t size, uint64_t &needed) {
+    if (!canInstall() || !chooseTarget(q.name, q.usb)) return false;
+    if (size) needed = size + 128 * 1024 * 1024; // the title goes to the SD card first, whatever the target
+    return true;
+}
+
+// Asks what to do when the SD card is too full. False if the user backs out.
+bool confirmSpace(QueueItem &q, uint64_t needed, uint64_t free) {
     if (free == UINT64_MAX || free >= needed) return true;
+    if (q.isWiiU)
+        return ui::confirm("Low SD card space",
+                           q.name + " needs about " + sizeText(needed) + " free on the SD card to download, but only " +
+                               sizeText(free) + " is free. The download may fail partway through.",
+                           "Try anyway");
     const int pick = ui::list("Not enough SD card space",
                               {{"Use USB storage instead", "Make sure your USB drive has at least " + sizeText(needed) + " free."},
                                {"Use Console memory (NAND)", "Warning: filling NAND can prevent Wii U apps from saving."},
@@ -1116,16 +1122,62 @@ bool prepareWii(QueueItem &q) {
     return true;
 }
 
-bool prepareWiiU(QueueItem &q, uint64_t size) {
-    if (!canInstall() || !chooseTarget(q.name, q.usb)) return false;
-    if (!size) return true; // the game page could not read the size
-    const uint64_t needed = size + 128 * 1024 * 1024; // the title goes to the SD card first, whatever the target
-    const uint64_t free = sdFree();
-    return free == UINT64_MAX || free >= needed ||
-           ui::confirm("Low SD card space",
-                       "This title needs about " + sizeText(needed) + " free on the SD card to download, but only " +
-                           sizeText(free) + " is free. The download may fail partway through.",
-                       "Try anyway");
+// Reading the free space can take a moment, so it runs on its own thread while the Download button shows that it is
+// busy. downloadsFrame() then adds the waiting games, even if the user has left the page. UI thread only.
+struct SpaceCheck {
+    QueueItem item;
+    uint64_t needed;
+};
+std::vector<SpaceCheck> spaceChecks;
+std::thread spaceThread;
+std::atomic<bool> spaceRunning{false};
+uint64_t spaceFree = UINT64_MAX; // read only once spaceRunning is false (the console has no 64-bit atomics)
+
+void addDownload(const QueueItem &q, uint64_t needed) {
+    if (!needed) {
+        enqueueDownload(q);
+        return startDownloadEngine();
+    }
+    spaceChecks.push_back({q, needed});
+    if (spaceRunning.exchange(true)) return; // the answer on its way serves this game too
+    if (spaceThread.joinable()) spaceThread.join();
+    spaceThread = std::thread([] {
+        uint64_t free = UINT64_MAX, total = 0;
+        if (!console::sdSpace(free, total)) free = UINT64_MAX;
+        spaceFree = free;
+        spaceRunning = false;
+    });
+}
+
+void stopSpaceCheck() {
+    if (spaceThread.joinable()) spaceThread.join();
+}
+
+void finishSpaceChecks() {
+    if (spaceChecks.empty() || spaceRunning) return;
+    const std::vector<SpaceCheck> checks = std::move(spaceChecks);
+    spaceChecks.clear();
+    for (const auto &c : checks) {
+        QueueItem q = c.item;
+        if (!confirmSpace(q, c.needed, spaceFree)) continue;
+        enqueueDownload(q);
+        startDownloadEngine();
+    }
+}
+
+ui::DownloadState downloadState(const std::string &id) {
+    for (const auto &c : spaceChecks)
+        if (c.item.id() == id) return ui::DownloadState::Checking;
+    std::lock_guard guard(queueLock);
+    if (activeId == id)
+        return ui::backgroundInstalling()         ? ui::DownloadState::Installing
+               : ui::Reporter{true}.cancelled() ? ui::DownloadState::Cancelling
+                                                : ui::DownloadState::Downloading;
+    for (const auto &q : downloadQueue)
+        if (q.id() == id)
+            return activeId.empty() && engineAlive && &q == &downloadQueue.front() ? ui::DownloadState::Downloading
+                                                                                   : ui::DownloadState::Waiting;
+    return ui::DownloadState::None;
 }
 
 // Some changes would pull files out from under a running install.
@@ -1301,6 +1353,17 @@ static std::string normWiiUKey(const std::string &name) {
     return k;
 }
 
+// What a Wii U title shares with its other regions: its name, and its game code without the region letter, because some
+// games are named differently elsewhere. Demos stay apart from the full game.
+static std::vector<std::string> wiiuRegionKeys(const nus::Entry &e) {
+    const std::string kind = isWiiUDemo(e.titleId, e.name, e.genre) ? "d:" : "g:";
+    std::vector<std::string> keys;
+    if (std::string name = normWiiUKey(e.name); !name.empty()) keys.push_back(kind + name);
+    if (e.art.size() == 4 || e.art.size() == 6)
+        keys.push_back(kind + std::to_string(e.art.size()) + ":" + e.art.substr(0, 3));
+    return keys;
+}
+
 static std::string wiiuVariantLabel(const nus::Entry &e, bool primary) {
     std::string label = e.titleId.size() == 16 ? e.titleId : (e.name.empty() ? "Version" : e.name);
     if (primary) label += "  (Default)";
@@ -1399,6 +1462,22 @@ ui::Result showWiiU() {
             continue;
         }
         wiiuState.hideInstalled = library.hideInstalled;
+        if (wiiuState.hideInstalled) {
+            std::set<std::string> owned; // region keys of everything installed
+            for (size_t i = 0; i < groups.size(); i++) {
+                games[i].installed = false;
+                for (const auto &e : groups[i]) {
+                    if (!wiiuState.installed.count(e.titleId)) continue;
+                    games[i].installed = true;
+                    if (installedAnyRegion)
+                        for (auto &k : wiiuRegionKeys(e)) owned.insert(std::move(k));
+                }
+            }
+            if (!owned.empty())
+                for (size_t i = 0; i < groups.size(); i++)
+                    for (const auto &k : wiiuRegionKeys(groups[i][0]))
+                        if (owned.count(k)) games[i].installed = true;
+        }
         const ui::Result r = ui::library(games, wiiuState, ui::WiiUTab, "No Wii U games found.");
         if (r.tab != ui::NoTab) return r;
         if (r.index < 0) return r;
@@ -1426,7 +1505,7 @@ ui::Result showWiiU() {
                                            ? "Downloads directly from Nintendo's CDN. No title key needed."
                                            : "Downloads directly from Nintendo's CDN using your saved title key.";
             const std::string variantLabel = variants.size() > 1 ? wiiuVariantLabel(selected, chosen == 0) : "";
-            const auto queued = [&] { return isQueued(true, selected.titleId); };
+            const auto queued = [id = "wiiu:" + selected.titleId] { return downloadState(id); };
             const ui::GamePageResult gp = ui::gamePage(g, {}, 0, wiiuState.favorites.count(selected.titleId),
                                                        wiiuState.installed.count(selected.titleId), sdFreeNow, "", detail,
                                                        true, variantLabel, queued);
@@ -1445,9 +1524,8 @@ ui::Result showWiiU() {
                             selected.genre, selected.art,     selected.titleKey, ""};
                 if (gp.wasQueued) {
                     dropDownload(q.id(), q.name);
-                } else if (prepareWiiU(q, sizeNow)) {
-                    enqueueDownload(q);
-                    startDownloadEngine();
+                } else if (uint64_t needed = 0; prepareWiiU(q, sizeNow, needed)) {
+                    addDownload(q, needed);
                 }
                 continue;
             }
@@ -1655,7 +1733,11 @@ ui::Result showGames() {
     }
     while (ui::running()) {
         onlineState.hideInstalled = library.hideInstalled; // the Settings toggle acts on this page
-        onlineState.installed = library.installed;
+        std::set<std::string> owned; // a Wii game ID is the same in every region up to its fourth letter
+        if (installedAnyRegion)
+            for (const auto &id : library.installed) owned.insert(id.substr(0, 3));
+        for (auto &g : games)
+            g.installed = !g.id.empty() && (library.installed.count(g.id) || owned.count(g.id.substr(0, 3)));
         onlineState.favorites = library.favorites;
         onlineState.hideDemos = account.hideNonRetail;
         onlineState.hideOversized = library.hideOversized;
@@ -1671,7 +1753,7 @@ ui::Result showGames() {
             const archive::Disc &d = variants[chosen];
             ui::Game g{d.key, d.gameId, d.cleanTitle, d.genre, "", d.size, d.region};
             const std::string variantLabel = variants.size() > 1 ? d.variantLabel(chosen == 0) : "";
-            const auto queued = [&] { return isQueued(false, d.key); };
+            const auto queued = [id = "wii:" + d.key] { return downloadState(id); };
             const ui::GamePageResult gp = ui::gamePage(g, modeNames, mode, library.favorites.count(d.gameId),
                                                        library.installed.count(d.gameId), sdFreeNow, "",
                                                        archive::synopsisFor(d.gameId), true, variantLabel, queued);
@@ -1687,9 +1769,8 @@ ui::Result showGames() {
                 q.ready = true;
                 if (gp.wasQueued) {
                     dropDownload(q.id(), q.name);
-                } else if (prepareWii(q)) {
-                    enqueueDownload(q);
-                    startDownloadEngine();
+                } else if (uint64_t needed = 0; prepareWii(q, needed)) {
+                    addDownload(q, needed);
                 }
                 continue;
             }
@@ -1855,6 +1936,7 @@ void dropDownload(const std::string &id, const std::string &name) {
 
 // Runs on the UI thread every frame: applies what the engine finished.
 void downloadsFrame() {
+    finishSpaceChecks();
     if (baseFetched.exchange(false)) {
         std::lock_guard guard(baseLock);
         adoptPrefetchedBase();
@@ -2078,6 +2160,8 @@ void editLibrarySettings() {
         const int pick =
             ui::list("Library & filters",
                      {tick(library.hideInstalled, "Hide installed games", "Applies to Wii and Wii U browse tabs."),
+                      tick(installedAnyRegion, "Count all regions as installed",
+                           "Hiding an installed game also hides its other regions."),
                       {"Wii filters", wiiSummary.empty() ? "Showing all categories" : "Hiding: " + wiiSummary},
                       {"Wii U filters",
                        wiiuSummary.empty() ? "Showing all categories" : "Hiding: " + wiiuSummary},
@@ -2090,10 +2174,13 @@ void editLibrarySettings() {
             library.hideInstalled = !library.hideInstalled;
             trySaveSettings();
         } else if (pick == 1) {
-            editWiiFilters();
+            installedAnyRegion = !installedAnyRegion;
+            trySaveSettings();
         } else if (pick == 2) {
-            editWiiUFilters();
+            editWiiFilters();
         } else if (pick == 3) {
+            editWiiUFilters();
+        } else if (pick == 4) {
             runFirstRunWarmup(true);
         }
     }

@@ -1,0 +1,107 @@
+# The download status at the bottom left, the filter text beside the tabs, and hiding installed games by region.
+until Wii
+wait 2000
+shot 80-wii-all
+key R
+until Wii U
+key Y
+until Search
+type mariokart8deluxelongsearch
+key PLUS
+until Wii U
+wait 500
+shot 81-long-filter
+key B
+wait 600
+key A
+wait 2500
+key PLUS
+wait 400
+shot 93-checking
+wait 4600
+shot 82-page-download
+key B
+until Wii U
+key RIGHT
+key A
+wait 2500
+key PLUS
+key B
+until Wii U
+wait 1200
+key A
+wait 1200
+shot 94-in-queue
+key B
+until Wii U
+key R
+key R
+until Downloads
+key DOWN
+wait 300
+shot 95-remove-hint
+key A
+wait 400
+shot 96-removed
+key X
+wait 500
+shot 97-screen-off
+key A
+wait 500
+shot 98-screen-on
+key L
+key L
+until Wii U
+shot 83-browse-download
+wait 12000
+key L
+until Wii
+key RIGHT
+key RIGHT
+key RIGHT
+key A
+wait 800
+key PLUS
+wait 700
+key B
+until Wii
+wait 6000
+shot 87-wii-steps
+wait 1500
+shot 88-wii-steps
+wait 6000
+key L
+until Settings
+key DOWN
+key A
+until Library & filters
+key A
+wait 400
+shot 89-setting
+key B
+until Settings
+key R
+until Wii
+wait 500
+shot 90-regions-hidden
+key R
+until Wii U
+wait 800
+shot 91-wiiu-hidden
+key L
+until Wii
+key L
+until Settings
+key DOWN
+key A
+until Library & filters
+key DOWN
+key A
+wait 300
+key B
+until Settings
+key R
+until Wii
+wait 500
+shot 92-region-option-off
+quit

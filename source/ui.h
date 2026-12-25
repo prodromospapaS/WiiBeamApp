@@ -51,6 +51,7 @@ struct Game {
     std::string cover;  // optional cover-art key; defaults to id (used for Wii U "wiiu-<GameTDB id>" box art)
     bool demo = false;  // a demo/trial/beta/event-preview title, hidden by the "Hide demos" filter
     bool app = false;   // a non-game app (streaming, channel, utility), hidden by the "Hide apps" filter
+    bool installed = false; // hidden by "Hide installed games"
     bool vc = false;    // a Virtual Console title (NES/SNES/N64/GBA/DS/Wii VC)
 };
 struct LibraryState { // remembered between visits
@@ -64,6 +65,8 @@ struct LibraryState { // remembered between visits
     std::set<std::string> favorites;
     std::set<std::string> installed;
 };
+// What the Download button of a game shows.
+enum class DownloadState { None, Checking, Waiting, Downloading, Installing, Cancelling };
 struct GamePageResult {
     int mode = -1; // chosen mode, or -1 if backed out
     bool favoriteToggled = false;
@@ -78,7 +81,7 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
                         bool isFavorite, bool isInstalled, uint64_t sdFreeBytes,
                         const std::string &players = "", const std::string &synopsis = "",
                         bool remote = false, const std::string &variant = "",
-                        const std::function<bool()> &inQueue = {}); // asked every frame: a download can end meanwhile
+                        const std::function<DownloadState()> &download = {}); // asked every frame, as it changes
 
 // Covers are fetched on their own thread. The source returns PNG data, or nothing if there is no cover.
 void setCoverSource(std::function<std::string(const std::string &gameId)> source);
@@ -118,6 +121,7 @@ bool cancelled();                                                               
 void beginBackgroundItem(const std::string &name);
 void endBackgroundItem();
 void cancelBackgroundItem();
+bool backgroundInstalling(); // the system is writing the game, which cannot be cancelled
 bool isBackgroundItem(); // true on the engine's thread
 
 // Progress and cancelling for the job of the calling thread. Take it on the thread that owns the job; the copy then
