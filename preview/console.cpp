@@ -42,7 +42,7 @@ void install(const std::string &folder, bool, const std::string &name) {
     for (const char *f : {"title.tmd", "title.tik", "title.cert", "00000000.app"})
         if (!std::filesystem::exists("fs:/vol/external01/" + folder + "/" + f)) throw Error(std::string("No ") + f);
     for (int i = 0; i <= 100; i++) {
-        ui::report(name, i, 100, 2);
+        ui::report(name, i * 1000000, 100000000);
         SDL_Delay(20);
     }
 }

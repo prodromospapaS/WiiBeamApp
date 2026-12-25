@@ -1,0 +1,19 @@
+# Cancels a running download, then closes the app during another one. downloads-resume.txt continues it.
+until Wii
+wait 2000
+key RIGHT
+key RIGHT
+key A
+wait 600
+key PLUS
+wait 2500
+key PLUS
+wait 500
+shot 70-cancel-question
+key A
+wait 4000
+shot 71-cancelled
+key PLUS
+wait 2500
+shot 72-added-again
+quit

@@ -18,7 +18,8 @@ bool running();          // false once the app has to close
 void allowHome(bool on); // the HOME Menu is blocked during transfers and installs
 
 void message(const std::string &title, const std::string &text, const std::string &button = "OK");
-bool confirm(const std::string &title, const std::string &text, const std::string &yes = "Continue");
+bool confirm(const std::string &title, const std::string &text, const std::string &yes = "Continue",
+             const std::string &no = "Cancel");
 
 // A full-screen on-screen keyboard. `done` is the confirm button's label. With `fullCharset` the user can reach
 // uppercase letters and symbols (needed for an email or password); `password` hides what is typed.
@@ -69,13 +70,15 @@ struct GamePageResult {
     bool modePickerRequested = false;
     bool variantPickerRequested = false;
     bool queueToggled = false;
+    bool wasQueued = false; // what the button showed when it was pressed
 };
 Result library(const std::vector<Game> &games, LibraryState &state, Tab tab = GamesTab, const std::string &emptyText = "");
 // `remote` turns the primary action into a download. `variant`, when set, adds a Version row for picking a release.
 GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes, int start,
                         bool isFavorite, bool isInstalled, uint64_t sdFreeBytes,
                         const std::string &players = "", const std::string &synopsis = "",
-                        bool remote = false, const std::string &variant = "", bool inQueue = false);
+                        bool remote = false, const std::string &variant = "",
+                        const std::function<bool()> &inQueue = {}); // asked every frame: a download can end meanwhile
 
 // Covers are fetched on their own thread. The source returns PNG data, or nothing if there is no cover.
 void setCoverSource(std::function<std::string(const std::string &gameId)> source);
@@ -108,6 +111,38 @@ struct ProgressDetails {
 void report(const std::string &text, uint64_t done = 0, uint64_t total = 0, int step = -1); // called from inside work
 void reportProgress(const ProgressDetails &details, uint64_t done = 0, uint64_t total = 0, int step = -1);
 bool cancelled();                                                                          // called from inside work
+
+// -- Background downloads ---------------------------------------------------------
+// The engine (main.cpp) installs one queued game at a time on its own thread, between begin- and endBackgroundItem().
+// On that thread work() runs its action directly, and report()/reportProgress() feed a separate progress slot.
+void beginBackgroundItem(const std::string &name);
+void endBackgroundItem();
+void cancelBackgroundItem();
+bool isBackgroundItem(); // true on the engine's thread
+
+// Progress and cancelling for the job of the calling thread. Take it on the thread that owns the job; the copy then
+// works from any thread, which matters because downloads and package writing call back from helper threads.
+struct Reporter {
+    bool background = false;
+    void progress(const ProgressDetails &details, uint64_t done, uint64_t total, int step) const;
+    bool cancelled() const;
+};
+Reporter reporter();
+
+struct DownloadRow {
+    enum State { Active, Waiting, Failed, Done } state = Waiting;
+    std::string id, name, detail, cover;
+    bool isWiiU = false;
+};
+struct DownloadsAction {
+    enum Kind { Cancel, Remove, MoveUp, Retry } kind = Remove;
+    std::string id; // rows can move between frames, so actions name the row instead of its position
+};
+// `provide` is called every frame for the current rows; `act` performs what the user asked for.
+Result downloads(const std::function<std::vector<DownloadRow>()> &provide,
+                 const std::function<void(const DownloadsAction &)> &act);
+// Called on the UI thread at the start of every frame, except while work() shows its own screen. It may open dialogs.
+void setFrameHook(std::function<void()> hook);
 // Optional hook so the downloading window can toggle "Turn off when done" right in place.
 void setQueueCount(size_t count);
 void setArtworkProgress(int done, int total); // 0,0 hides the slim top progress bar

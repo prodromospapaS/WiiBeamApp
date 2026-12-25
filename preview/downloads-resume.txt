@@ -1,0 +1,22 @@
+# The game that downloads-cancel.txt left unfinished continues by itself.
+until Wii
+wait 1500
+shot 73-resumed
+key L
+key L
+until Downloads
+wait 500
+shot 74-resumed-card
+wait 5000
+shot 74-r1
+wait 1000
+shot 74-r2
+wait 1000
+shot 74-r3
+wait 1000
+shot 74-r4
+wait 1000
+shot 74-r5
+wait 15000
+shot 75-resumed-end
+quit
