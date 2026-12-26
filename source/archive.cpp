@@ -9,6 +9,7 @@
 #include <cstring>
 #include <ctime>
 #include <map>
+#include <set>
 #include <strings.h>
 #include <sys/stat.h>
 #include <tuple>
@@ -308,10 +309,26 @@ std::string Disc::downloadUrl() const {
 }
 
 std::string Disc::variantLabel(bool recommended) const {
+    std::string tag;
+    if (isNonRetail(name)) {
+        for (const auto &g : parenGroups(name)) {
+            std::string gl = lower(g);
+            for (const char *k : {"demo", "kiosk", "beta", "proto", "sample", "promo", "preview", "not for resale",
+                                  "test program", "debug", "alpha", "prerelease", "pre-release"}) {
+                if (containsWord(gl, k)) {
+                    tag = g;
+                    break;
+                }
+            }
+            if (!tag.empty()) break;
+        }
+        if (tag.empty()) tag = "Demo/Preview";
+    }
     std::string base;
     if (!version.empty()) base = version;
     if (!languages.empty()) base += (base.empty() ? "" : " · ") + languages;
-    if (base.empty()) base = "Standard release";
+    if (base.empty()) base = tag.empty() ? "Standard release" : "";
+    if (!tag.empty()) base = base.empty() ? tag : tag + " · " + base;
     return recommended ? base + " (Recommended)" : base;
 }
 
@@ -373,7 +390,12 @@ void Catalog::build(const std::vector<Disc> &all) {
     keyGroup.clear();
     for (const auto &gk : order) {
         std::vector<Disc> bucket = buckets[gk];
-        std::sort(bucket.begin(), bucket.end(), [](const Disc &a, const Disc &b) { return rankOf(a) > rankOf(b); });
+        std::sort(bucket.begin(), bucket.end(), [](const Disc &a, const Disc &b) {
+            const bool na = isNonRetail(a.name);
+            const bool nb = isNonRetail(b.name);
+            if (na != nb) return !na;
+            return rankOf(a) > rankOf(b);
+        });
         int gi = (int) groups.size();
         for (const auto &d : bucket) keyGroup[d.key] = gi;
         primaryList.push_back(bucket.front());
@@ -516,9 +538,28 @@ void Catalog::load(bool hideNonRetail, const std::function<bool()> &proceed, boo
 
     std::vector<Disc> all;
     all.reserve(entries.size());
+    std::vector<Disc> nonRetail;
+    std::set<std::string> retailKeys;
+    auto groupKeyOf = [](const Disc &d) {
+        if (d.gameId.empty()) return lower(d.region) + ":" + norm(d.cleanTitle);
+        std::string s = d.gameId;
+        for (char &c : s) c = (char) std::toupper((unsigned char) c);
+        return s;
+    };
     for (const auto &e : entries) {
-        if (hideNonRetail && isNonRetail(e.name)) continue;
-        all.push_back(makeDisc(e.item, e.name, e.size, e.md5));
+        Disc d = makeDisc(e.item, e.name, e.size, e.md5);
+        if (hideNonRetail && isNonRetail(e.name)) {
+            nonRetail.push_back(std::move(d));
+        } else {
+            if (hideNonRetail) retailKeys.insert(groupKeyOf(d));
+            all.push_back(std::move(d));
+        }
+    }
+    if (hideNonRetail) {
+        // Keep demos/previews attached under their full game's Versions picker; standalone ones stay hidden.
+        for (auto &d : nonRetail) {
+            if (retailKeys.count(groupKeyOf(d))) all.push_back(std::move(d));
+        }
     }
     build(all);
 }

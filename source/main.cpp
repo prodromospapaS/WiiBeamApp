@@ -460,14 +460,13 @@ std::string readLocalCover(const std::string &id) {
 }
 
 std::string safeScreenKey(const ui::Game &g) {
-    std::string raw = !g.id.empty() ? g.id : g.title;
+    // Share cached screenshots across all regional releases of the same game by normalizing the title.
+    std::string raw = !g.title.empty() ? g.title : g.id;
     std::string out;
     out.reserve(raw.size());
     for (unsigned char c : raw) {
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
-            out += (char) c;
-        else
-            out += '_';
+        if (c >= 'A' && c <= 'Z') out += (char) (c + ('a' - 'A'));
+        else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out += (char) c;
     }
     if (out.size() > 64) out.resize(64);
     return out.empty() ? "game" : out;
@@ -1525,9 +1524,26 @@ static std::vector<std::string> wiiuRegionKeys(const nus::Entry &e) {
     return keys;
 }
 
+static std::string stripWiiULeadingTag(std::string s) {
+    while (!s.empty() && s.front() == '(') {
+        size_t close = s.find(')');
+        if (close == std::string::npos) break;
+        s.erase(0, close + 1);
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(0, 1);
+    }
+    return s;
+}
+
 static std::string wiiuVariantLabel(const nus::Entry &e, bool primary) {
+    std::string tag;
+    if (e.name.size() > 2 && e.name.front() == '(') {
+        size_t close = e.name.find(')');
+        if (close != std::string::npos) tag = e.name.substr(1, close - 1);
+    }
+    if (tag.empty() && isWiiUDemo(e.titleId, e.name, e.genre)) tag = "Demo";
     std::string label = e.titleId.size() == 16 ? e.titleId : (e.name.empty() ? "Version" : e.name);
-    if (primary) label += "  (Default)";
+    if (!tag.empty()) label = tag + "  —  " + label;
+    else if (primary) label += "  (Default)";
     return label;
 }
 
@@ -1544,9 +1560,8 @@ ui::Result showWiiU() {
             const auto &entries = loadWiiUCatalog();
             std::map<std::string, size_t> groupIndex;
             for (const auto &e : entries) {
-                const bool demo = isWiiUDemo(e.titleId, e.name, e.genre);
-                const std::string baseKey = normWiiUKey(e.name);
-                const std::string k = baseKey.empty() ? e.titleId : (demo ? "d:" : "g:") + e.region + ":" + baseKey;
+                const std::string baseKey = normWiiUKey(stripWiiULeadingTag(e.name));
+                const std::string k = baseKey.empty() ? e.titleId : e.region + ":" + baseKey;
                 auto it = groupIndex.find(k);
                 if (it == groupIndex.end()) {
                     groupIndex[k] = nextGroups.size();
@@ -1556,7 +1571,11 @@ ui::Result showWiiU() {
                 }
             }
             for (auto &v : nextGroups) {
+                // Full games always sort before demos and event previews, so the full game is the default.
                 std::sort(v.begin(), v.end(), [](const nus::Entry &a, const nus::Entry &b) {
+                    const bool da = isWiiUDemo(a.titleId, a.name, a.genre);
+                    const bool db = isWiiUDemo(b.titleId, b.name, b.genre);
+                    if (da != db) return !da;
                     return a.titleId < b.titleId;
                 });
             }

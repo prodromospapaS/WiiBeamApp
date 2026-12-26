@@ -156,6 +156,15 @@ std::string fetchCoverFrom(const std::string &console, const std::string &folder
 }
 
 std::string stripParenTags(std::string s) {
+    // Strip leading tags like "(Demo) ", "(Event Preview) ", "(Trial) "
+    while (!s.empty() && s.front() == '(') {
+        size_t close = s.find(')');
+        if (close != std::string::npos) {
+            s.erase(0, close + 1);
+            while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.erase(0, 1);
+        } else break;
+    }
+    // Strip trailing tags like " (USA)", " (Europe)"
     while (!s.empty()) {
         while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
         if (s.size() >= 2 && s.back() == ')') {
@@ -317,11 +326,17 @@ std::vector<std::string> fetchScreenshots(const std::string &title, const std::s
     const std::string key = normTitleKey(title);
     if (!key.empty()) {
         std::lock_guard guard(screenIndexLock);
-        const auto &table = isWiiU ? screenIndexWiiU : screenIndexWii;
-        if (auto it = table.find(key); it != table.end()) {
+        const auto &primary = isWiiU ? screenIndexWiiU : screenIndexWii;
+        const auto &secondary = isWiiU ? screenIndexWii : screenIndexWiiU;
+        if (auto it = primary.find(key); it != primary.end()) {
             base = screenIndexBase;
             ext = screenIndexExt;
             ids = it->second;
+        } else if (auto it2 = secondary.find(key); it2 != secondary.end()) {
+            // Cross-platform fallback (e.g. Wii VC / dual-platform releases)
+            base = screenIndexBase;
+            ext = screenIndexExt;
+            ids = it2->second;
         }
     }
     if (ids.empty()) return {};
