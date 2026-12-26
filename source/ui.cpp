@@ -250,7 +250,10 @@ SDL_Surface *decodeCoverSurface(const std::string &data) {
     if (data.size() < 18) return nullptr;
     SDL_RWops *rw = SDL_RWFromConstMem(data.data(), (int) data.size());
     if (!rw) return nullptr;
-    if (data.rfind("\x89PNG", 0) == 0) return IMG_Load_RW(rw, 1);
+    if (data.rfind("\x89PNG", 0) == 0 ||
+        (data.size() >= 3 && (unsigned char) data[0] == 0xFF && (unsigned char) data[1] == 0xD8 &&
+         (unsigned char) data[2] == 0xFF))
+        return IMG_Load_RW(rw, 1);
     SDL_Surface *surface = IMG_LoadTGA_RW(rw);
     SDL_RWclose(rw);
     return surface;
@@ -811,7 +814,7 @@ void init() {
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) || TTF_Init()) throw std::runtime_error(SDL_GetError());
-    IMG_Init(IMG_INIT_PNG);
+    IMG_Init(IMG_INIT_PNG | IMG_INIT_JPG);
     window = SDL_CreateWindow("WiiBeam", 0, 0, W, H, 0);
     renderer = window ? SDL_CreateRenderer(window, -1, 0) : nullptr;
     if (!renderer) throw std::runtime_error(SDL_GetError());

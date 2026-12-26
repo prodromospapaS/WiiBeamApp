@@ -1579,6 +1579,15 @@ ui::Result showWiiU() {
                     return a.titleId < b.titleId;
                 });
             }
+            // Sort Wii U groups alphabetically by display title (ignoring leading tags like "(Demo)"), then region.
+            std::sort(nextGroups.begin(), nextGroups.end(),
+                      [](const std::vector<nus::Entry> &a, const std::vector<nus::Entry> &b) {
+                          const std::string na = stripWiiULeadingTag(a[0].name);
+                          const std::string nb = stripWiiULeadingTag(b[0].name);
+                          if (int c = strcasecmp(na.c_str(), nb.c_str())) return c < 0;
+                          if (int c = strcasecmp(a[0].region.c_str(), b[0].region.c_str())) return c < 0;
+                          return a[0].titleId < b[0].titleId;
+                      });
             nextGames.reserve(nextGroups.size());
             for (const auto &v : nextGroups) {
                 const nus::Entry *rep = &v[0];
