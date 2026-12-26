@@ -2180,7 +2180,7 @@ void editDownloadsSettings() {
     int at = 0;
     while (ui::running()) {
         const char *target = defaultTarget == 1 ? "USB storage" : defaultTarget == 2 ? "Console memory" : "Ask each time";
-        enum Act { Target, DlLoc, TurnOff };
+        enum Act { Target, DlLoc };
         std::vector<ui::Choice> rows;
         std::vector<Act> acts;
         auto add = [&](Act a, const std::string &t, const std::string &d) {
@@ -2190,16 +2190,24 @@ void editDownloadsSettings() {
         add(Target, "Install target", std::string(target) + " — where finished games are installed.");
         add(DlLoc, "Download location",
             std::string(downloadLocationName(downloadLocation)) + " — temporary storage for downloads (SD recommended).");
-        add(TurnOff, "Turn off when done",
-            shutdownWhenDone ? "On — shuts down the Wii U after installing." : "Off — stays on after installing.");
         const ui::Result r = ui::list("Downloads & storage", rows, at);
         if (r.index < 0) break;
         at = r.focus;
         switch (acts[r.index]) {
-        case Target:
-            defaultTarget = (defaultTarget + 1) % 3;
-            trySaveSettings();
+        case Target: {
+            const int start = defaultTarget == 1 ? 0 : defaultTarget == 2 ? 1 : 2;
+            const int pick = ui::list("Install target",
+                                      {{"USB storage", "Recommended if you use an external drive."},
+                                       {"Console memory", "Install to internal NAND storage."},
+                                       {"Ask each time", "Choose where to install every game."}},
+                                      start)
+                                 .index;
+            if (pick == 0) defaultTarget = 1;
+            else if (pick == 1) defaultTarget = 2;
+            else if (pick == 2) defaultTarget = 0;
+            if (pick >= 0) trySaveSettings();
             break;
+        }
         case DlLoc: {
             const int pick = ui::list("Download location",
                                       {{"SD card (Recommended)", "Safest place for temporary download files."},
@@ -2218,10 +2226,6 @@ void editDownloadsSettings() {
             }
             break;
         }
-        case TurnOff:
-            shutdownWhenDone = !shutdownWhenDone;
-            trySaveSettings();
-            break;
         }
     }
 }
