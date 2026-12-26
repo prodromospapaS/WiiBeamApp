@@ -18,6 +18,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <unordered_set>
 #include <strings.h>
@@ -46,7 +47,7 @@ bool keepDownloads = false; // keep downloaded Wii disc images for reinstalling 
 bool firstRunDone = false;  // set once the first-run setup wizard has completed
 std::atomic<bool> installedDirty{true}; // invalidate cached Installed tab after installs/deletes
 int downloadLocation = 0;   // 0 = SD card (recommended), 1 = USB storage, 2 = Console memory (NAND)
-int defaultTarget = 0; // 0 = ask, 1 = USB, 2 = console memory
+std::atomic<int> defaultTarget{0}; // 0 = ask, 1 = USB, 2 = console memory. The engine reads it too.
 std::string defaultMode;
 ui::LibraryState library;
 ui::LibraryState wiiuLibrary; // Wii U (NUS) tab favorites and installed marks, persisted alongside library
@@ -117,6 +118,58 @@ std::string joined(const std::set<std::string> &items) {
     return out;
 }
 
+// Small files are written on a thread of their own. The SD card can be slow while a download is writing to it, and the
+// screen must not wait for it. Only the newest text of each file is written.
+std::mutex writeLock, writePendingLock; // writeLock is held during a write, and taken first
+std::map<std::string, std::optional<std::string>> writePending; // no text: a package folder to delete
+std::thread writeThread;
+bool writeRunning = false;
+
+void writeLater(const std::string &path, const std::optional<std::string> &text) {
+    std::lock_guard guard(writePendingLock);
+    writePending[path] = text;
+    if (writeRunning) return;
+    writeRunning = true;
+    if (writeThread.joinable()) writeThread.join(); // it has already left its loop
+    writeThread = std::thread([] {
+        while (true) {
+            std::lock_guard writing(writeLock);
+            std::string path;
+            std::optional<std::string> text;
+            {
+                std::lock_guard guard(writePendingLock);
+                if (writePending.empty()) {
+                    writeRunning = false;
+                    return;
+                }
+                path = writePending.begin()->first;
+                text = std::move(writePending.begin()->second);
+                writePending.erase(writePending.begin());
+            }
+            if (text) {
+                writeText(path, *text);
+            } else {
+                unlink((path + ".txt").c_str()); // first, so a half-deleted package is never installed
+                console::removeFolder(path);
+            }
+        }
+    });
+}
+
+bool writeNow(const std::string &path, const std::string &text) {
+    std::lock_guard writing(writeLock);
+    {
+        std::lock_guard guard(writePendingLock);
+        writePending.erase(path); // older than this text
+    }
+    return writeText(path, text);
+}
+
+// At exit, once nothing calls writeLater() any more.
+void finishWrites() {
+    if (writeThread.joinable()) writeThread.join();
+}
+
 const char *downloadLocationName(int loc) {
     return loc == 1 ? "USB storage" : loc == 2 ? "Console memory" : "SD card";
 }
@@ -129,9 +182,9 @@ std::string downloadRoot(int loc) {
 
 bool installedAnyRegion = true; // "Hide installed games" also hides the other regions of an installed game
 
-void saveSettings() {
-    const std::string text = "base=" + baseFolder + "\nbase_name=" + baseName + "\nshutdown=" + (shutdownWhenDone ? "1" : "0") +
-                             "\ntarget=" + std::to_string(defaultTarget) + "\ndownload_location=" + std::to_string(downloadLocation) +
+std::string settingsText() {
+    return "base=" + baseFolder + "\nbase_name=" + baseName + "\nshutdown=" + (shutdownWhenDone ? "1" : "0") +
+                             "\ntarget=" + std::to_string(defaultTarget.load()) + "\ndownload_location=" + std::to_string(downloadLocation) +
                              "\nmode=" + defaultMode +
                              "\nhide_installed=" + (library.hideInstalled ? "1" : "0") +
                              "\nhide_installed_regions=" + (installedAnyRegion ? "1" : "0") +
@@ -141,18 +194,15 @@ void saveSettings() {
                              "\nwiiu_hide_demos=" + (wiiuLibrary.hideDemos ? "1" : "0") +
                              "\nwiiu_hide_apps=" + (wiiuLibrary.hideApps ? "1" : "0") +
                              "\nwiiu_hide_vc=" + (wiiuLibrary.hideVC ? "1" : "0") +
-                             "\nwii_hide_oversized=" + (library.hideOversized ? "1" : "0") +
                              "\nfirst_run_done=" + (firstRunDone ? "1" : "0") + "\n";
-    if (!writeText(HOME + "/wiiu.txt", text)) throw Error("Settings could not be saved to the SD card.");
 }
 
-void trySaveSettings() {
-    try {
-        saveSettings();
-    } catch (const Error &) {
-        // Worth trying again at the next change, not worth interrupting for.
-    }
+void saveSettings() {
+    if (!writeNow(HOME + "/wiiu.txt", settingsText())) throw Error("Settings could not be saved to the SD card.");
 }
+
+// For changes not worth waiting for: a failed write is tried again at the next change.
+void trySaveSettings() { writeLater(HOME + "/wiiu.txt", settingsText()); }
 
 void loadSettings() {
     for (auto &line : lines(readText(HOME + "/wiiu.txt"))) {
@@ -179,7 +229,6 @@ void loadSettings() {
         else if (k == "wiiu_hide_demos") wiiuLibrary.hideDemos = v == "1";
         else if (k == "wiiu_hide_apps") wiiuLibrary.hideApps = v == "1";
         else if (k == "wiiu_hide_vc") wiiuLibrary.hideVC = v == "1";
-        else if (k == "wii_hide_oversized") library.hideOversized = v == "1";
         else if (k == "first_run_done") firstRunDone = v == "1";
     }
     if (baseFolder.find("/00050002/") != std::string::npos) {
@@ -219,29 +268,31 @@ std::mutex queueLock;
 std::vector<QueueItem> downloadQueue;
 std::vector<EndedItem> endedDownloads;                      // this session's installed and failed games
 std::vector<std::pair<bool, std::string>> pendingInstalled; // (isWiiU, id) for the UI thread to mark as installed
+std::mutex installedLock;
+// Everything the console scan found already installed, as browse ids (Wii U: 16-hex title id; Wii: 6-char game id).
+// The browse tabs merge this with the per-session installed set so "Hide installed" also hides titles WiiBeam never
+// installed itself (e.g. a pack-in like Nintendo Land). Guarded by installedLock.
+std::set<std::string> scanInstalledIds;
 std::string activeId;                                       // the queue item being installed, or empty
+std::mutex mcpLock; // serializes MCP title writes so a delete (uninstall) can never overlap the engine's install step
 bool engineAlive = false, engineStop = false;
 int engineInstalled = 0; // games installed since the engine started
 
 void saveQueue() {
-    static std::mutex fileLock; // the slow write happens outside queueLock, so drawing never waits for the SD card
-    std::lock_guard file(fileLock);
     std::string out;
     auto clean = [](std::string s) {
         for (char &c : s)
             if (c == '|' || c == '\n' || c == '\r') c = ' ';
         return s;
     };
-    {
-        std::lock_guard guard(queueLock);
-        for (const auto &q : downloadQueue) {
-            out += (q.isWiiU ? "wiiu|" : "wii|") + clean(q.key) + "|" + clean(q.name) + "|" + clean(q.mode) + "|" +
-                   clean(q.region) + "|" + clean(q.genre) + "|" + clean(q.art) + "|" + clean(q.titleKey) + "|" +
-                   clean(q.gameId) + "|" + (q.usb ? "1" : "0") + "|" + std::to_string(q.location) + "\n";
-        }
-        ui::setQueueCount(downloadQueue.size());
+    std::lock_guard guard(queueLock); // held until the text is handed over, so saves from two threads keep their order
+    for (const auto &q : downloadQueue) {
+        out += (q.isWiiU ? "wiiu|" : "wii|") + clean(q.key) + "|" + clean(q.name) + "|" + clean(q.mode) + "|" +
+               clean(q.region) + "|" + clean(q.genre) + "|" + clean(q.art) + "|" + clean(q.titleKey) + "|" +
+               clean(q.gameId) + "|" + (q.usb ? "1" : "0") + "|" + std::to_string(q.location) + "\n";
     }
-    writeText(HOME + "/queue.txt", out);
+    ui::setQueueCount(downloadQueue.size());
+    writeLater(HOME + "/queue.txt", out);
 }
 
 void loadQueue() {
@@ -540,6 +591,12 @@ void removePackage(const std::string &id) {
     unlink(packageNote(id).c_str());
 }
 
+// A finished package kept from an install that could not go on. `mode` is a Wii game's controller mode.
+bool packageReady(const std::string &id, const std::string &mode) {
+    const auto note = lines(readText(packageNote(id)));
+    return note.size() >= 2 && (note.size() < 3 || note[2] == mode) && exists(packageFolder(id) + "/title.tmd");
+}
+
 // Finished packages that still have to be installed. Unfinished ones are left over from a power cut and removed.
 [[maybe_unused]] std::vector<Package> packages() {
     std::vector<Package> out;
@@ -562,10 +619,18 @@ void removePackage(const std::string &id) {
 
 // Asks where to install. Returns false if the user went back.
 bool chooseTarget(const std::string &name, bool &usb) {
-    const bool attached = console::usbAttached();
-    usb = attached && defaultTarget != 2;
-    if (defaultTarget == 2 || (defaultTarget == 1 && attached)) return true;
-    if (!attached)
+    usb = defaultTarget == 1;
+    if (defaultTarget == 2) return true;
+    if (defaultTarget == 1) { // never falls back to console memory when the user chose USB
+        while (!console::usbAttached())
+            if (!ui::confirm("USB drive not found",
+                             "Games are set to install to USB storage, but the Wii U drive was not found.\n\nCheck its cable and "
+                             "power, or change Install target in Settings > Downloads & storage.",
+                             "Try again", "Back"))
+                return false;
+        return true;
+    }
+    if (!console::usbAttached())
         return ui::confirm("Install " + name, "No Wii U USB storage was found. Install this game to console memory?", "Install");
     const int where = ui::list("Where should it be installed?", {{"USB storage"}, {"Console memory"}}).index;
     usb = where == 0;
@@ -593,7 +658,15 @@ void installPackage(const Package &p, bool usb) {
     HomeBlock home;
     ui::work("Installing", [&] {
         ui::reportProgress({p.name, "Writing...", "", usb ? "To USB storage" : "To console memory", "—"}, 0, 0, 4);
-        console::install(PACKAGES + "/" + p.id, usb, p.name);
+        try {
+            std::lock_guard<std::mutex> mcpGuard(mcpLock); // never run while a delete is uninstalling
+            console::install(PACKAGES + "/" + p.id, usb, p.name);
+        } catch (const console::InstallBlocked &) {
+            throw; // the package is kept for the next try
+        } catch (...) {
+            removePackage(p.id);
+            throw;
+        }
         removePackage(p.id);
     }, "", p.id);
     std::lock_guard guard(queueLock);
@@ -615,6 +688,7 @@ void shutdownApp(bool powerOff) {
     stopSpaceCheck();
     stopDownloadEngine(); // before the prefetch, which it may be waiting for
     stopBasePrefetch();
+    finishWrites();
     exitLog("freeing the screen");
     const bool threadsStopped = ui::shutdown();
     exitLog(threadsStopped ? "screen freed" : "screen freed, a cover download was left running");
@@ -720,7 +794,7 @@ void convertAndInstall(const ui::Game &game, const std::string &mode, bool usb, 
             ui::reportProgress({game.title, "Wii U package", "Reading disc...", "—", "Measuring..."}, 0, 0, 3);
             convert(c);
         }, "Cancel", game.id);
-        if (!writeText(packageNote(game.id), game.title + "\n" + std::to_string(size) + "\n"))
+        if (!writeText(packageNote(game.id), game.title + "\n" + std::to_string(size) + "\n" + mode + "\n"))
             throw Error("The SD card is full or cannot be written.");
     } catch (...) {
         removePackage(game.id);
@@ -938,7 +1012,8 @@ bool adoptPrefetchedBase() {
     return false;
 }
 
-bool chooseBase() {
+// The manual base picker is no longer offered in Settings (the base is downloaded automatically); kept for reference.
+[[maybe_unused]] bool chooseBase() {
     const std::vector<console::Title> found = wiiTitles();
     std::vector<ui::Choice> names;
     names.push_back({"Download base automatically",
@@ -1010,8 +1085,14 @@ std::string downloadFolder(int location) {
 void downloadAndInstall(const QueueItem &item) {
     const archive::Disc &d = item.disc;
     const ui::Reporter out = ui::reporter(); // the callbacks below can come from helper threads
-    const std::string base = baseForInstall();
     const std::string dlDir = downloadFolder(item.location);
+    if (d.gameId.size() == 6 && packageReady(d.gameId, item.mode)) { // only the install itself is left
+        installPackage({d.gameId, d.cleanTitle, 0}, item.usb);
+        if (const std::string image = archive::keptImage(d, dlDir); !image.empty() && !keepDownloads) removeDisc(image);
+        installedDirty = true;
+        return;
+    }
+    const std::string base = baseForInstall();
     if (item.location) mkdir((downloadRoot(item.location) + FOLDER).c_str(), 0777);
     mkdir(dlDir.c_str(), 0777);
     std::string image = archive::keptImage(d, dlDir); // kept from an earlier install
@@ -1085,15 +1166,10 @@ bool prepareWii(QueueItem &q, uint64_t &needed) {
     if (!canInstall() || !chooseTarget(d.cleanTitle, q.usb)) return false;
     q.location = downloadLocation;
     if (q.location || !archive::keptImage(d, downloadFolder(0)).empty()) return true;
-    if (d.size > 0xFFFFFFFFull) {
-        ui::message(d.cleanTitle, "This game downloads as a single " + sizeText(d.size) +
-                                      " file, and SD cards for the Wii U cannot hold a file over 4 GB.\n\nTo install it, choose "
-                                      "USB storage in Settings > Downloads & storage > Download location.");
-        return false;
-    }
-    // The download and the disc image it holds are on the card together for a while. Every Wii disc image is
-    // 4.7 GB, or 8.5 GB on two layers. Converting is checked again with the exact size.
-    needed = d.size + 4699979776ull + 64 * 1024 * 1024;
+    // The download (split across FAT32-sized parts if over 4 GB) and the extracted disc image are on the card
+    // together for a while. Single-layer Wii discs are ~4.7 GB; dual-layer discs are ~8.5 GB.
+    const uint64_t discEst = d.size > 4699979776ull ? 8511160320ull : 4699979776ull;
+    needed = d.size + discEst + 64 * 1024 * 1024;
     return true;
 }
 
@@ -1252,13 +1328,16 @@ void downloadAndInstallWiiU(const nus::Entry &entry, bool usb) {
     const ui::Reporter out = ui::reporter(); // the callbacks below can come from helper threads
     const std::string pkgId = "nus_" + entry.titleId;
     const std::string outDir = packageFolder(pkgId);
-    mkdir((SD + PACKAGES).c_str(), 0777);
-    console::removeFolder(outDir);
-    if (mkdir(outDir.c_str(), 0777) != 0) throw Error("The SD card could not be written.");
+    const bool ready = packageReady(pkgId, ""); // only the install itself is left
+    if (!ready) {
+        mkdir((SD + PACKAGES).c_str(), 0777);
+        removePackage(pkgId);
+        if (mkdir(outDir.c_str(), 0777) != 0) throw Error("The SD card could not be written.");
+    }
     const console::Keys keys = console::keys();
     try {
         HomeBlock home;
-        ui::work("Downloading Wii U title", [&] {
+        if (!ready) ui::work("Downloading Wii U title", [&] {
             Uint64 since = 0;
             uint64_t before = 0, speed = 0;
             nus::fetchTitle(
@@ -1282,17 +1361,21 @@ void downloadAndInstallWiiU(const nus::Entry &entry, bool usb) {
                                  total, 10);
                 },
                 [out] { return !out.cancelled(); });
+            writeText(packageNote(pkgId), entry.name + "\n0\n");
         }, "Cancel");
 
         ui::work("Installing", [&] {
             ui::reportProgress({entry.name, "Writing...", "", usb ? "To USB storage" : "To console memory", "—"}, 0, 0, 11);
+            std::lock_guard<std::mutex> mcpGuard(mcpLock); // never run while a delete is uninstalling
             console::install(PACKAGES + "/" + pkgId, usb, entry.name);
         }, "");
+    } catch (const console::InstallBlocked &) {
+        throw; // the package is kept for the next try
     } catch (...) {
-        console::removeFolder(outDir);
+        removePackage(pkgId);
         throw;
     }
-    console::removeFolder(outDir);
+    removePackage(pkgId);
     installedDirty = true;
 }
 
@@ -1463,11 +1546,16 @@ ui::Result showWiiU() {
         }
         wiiuState.hideInstalled = library.hideInstalled;
         if (wiiuState.hideInstalled) {
+            std::set<std::string> scanned; // titles the console scan found installed, even ones WiiBeam never installed
+            {
+                std::lock_guard guard(installedLock);
+                scanned = scanInstalledIds;
+            }
             std::set<std::string> owned; // region keys of everything installed
             for (size_t i = 0; i < groups.size(); i++) {
                 games[i].installed = false;
                 for (const auto &e : groups[i]) {
-                    if (!wiiuState.installed.count(e.titleId)) continue;
+                    if (!wiiuState.installed.count(e.titleId) && !scanned.count(e.titleId)) continue;
                     games[i].installed = true;
                     if (installedAnyRegion)
                         for (auto &k : wiiuRegionKeys(e)) owned.insert(std::move(k));
@@ -1568,7 +1656,6 @@ static std::vector<InstalledGroup> groupInstalled(const std::vector<console::Tit
     return groups;
 }
 
-std::mutex installedLock;
 std::vector<InstalledGroup> installedGroupsCache;
 std::vector<ui::Game> installedGamesCache;
 std::atomic<bool> installedLoaded{false};
@@ -1606,6 +1693,7 @@ void startInstalledScan() {
             };
 
             std::vector<ui::Game> games;
+            std::set<std::string> scanIds;
             games.reserve(groups.size());
             for (const auto &g : groups) {
                 ui::Game game;
@@ -1616,11 +1704,18 @@ void startInstalledScan() {
                 game.genre = isWiiTitle(g.base) ? "Wii" : "Wii U";
                 game.cover = coverFor(g.base);
                 games.push_back(std::move(game));
+                // Record a browse id so the Wii/Wii U tabs can hide this title even though WiiBeam did not install it.
+                if (isWiiTitle(g.base)) {
+                    std::string id = archive::coverIdFor(g.base.name);
+                    if (!id.empty()) scanIds.insert(id);
+                } else
+                    scanIds.insert(tid);
             }
             {
                 std::lock_guard guard(installedLock);
                 installedGroupsCache = std::move(groups);
                 installedGamesCache = std::move(games);
+                scanInstalledIds = std::move(scanIds);
                 installedLoaded = true;
                 installedDirty = false;
             }
@@ -1664,49 +1759,63 @@ ui::Result showInstalled() {
 
         const InstalledGroup grp = groups[r.index];
         const console::Title chosen = grp.base;
-        const bool canBase = isWiiTitle(chosen);
-        const int baseActions = canBase ? 2 : 1;
         auto deviceWord = [](const console::Title &t) { return t.device == "USB" ? "USB storage" : "console memory"; };
 
         std::string subtitle = chosen.kind;
         for (const auto &a : grp.addOns) subtitle += " · " + a.kind;
         std::vector<ui::Choice> actions;
-        actions.push_back({"Delete game", "Permanently removes this title from " + chosen.device + ".", -1, ui::Choice::Bad});
-        if (canBase)
-            actions.push_back({"Use as base title", chosen.injected ? "Injected (not recommended)." : "Official Wii VC base."});
+        actions.push_back({"Delete game",
+                           grp.addOns.empty() ? "Permanently removes this title from " + chosen.device + "."
+                                              : "Removes this game and its update/DLC from " + chosen.device + ".",
+                           -1, ui::Choice::Bad});
         for (const auto &a : grp.addOns)
-            actions.push_back({"Delete " + a.kind, "Removes just this " + a.kind + ".", -1, ui::Choice::Bad});
+            actions.push_back({"Delete " + a.kind, "Removes just this " + a.kind + ", keeping the game.", -1, ui::Choice::Bad});
 
         const int pick = ui::list(chosen.name + "  —  " + subtitle, actions).index;
         if (pick < 0) continue;
 
-        auto removeTitle = [&](const console::Title &t) {
-            if (!downloadsIdle()) return;
-            if (!ui::confirm("Delete " + t.name + "?",
-                             "This permanently uninstalls \"" + t.name + "\" (" + t.kind + ") from " + deviceWord(t) +
-                                 ". This cannot be undone.",
-                             "Delete"))
+        // Removes one or more titles as a single action: the base game on its own, the base plus its update and DLC,
+        // or a single add-on. A delete can run while games are downloading; only the brief install write (which uses
+        // the same MCP title service) must not overlap it, so each uninstall takes mcpLock to serialize that race.
+        auto removeTitles = [&](const std::vector<console::Title> &titles, const std::string &label,
+                                const std::string &confirmBody) {
+            if (ui::backgroundInstalling()) {
+                ui::message("Install in progress",
+                            "A game is being written to the console right now. Try deleting again when it finishes.");
                 return;
+            }
+            if (!ui::confirm("Delete " + label + "?", confirmBody, "Delete")) return;
             if (attempt("Delete", [&] {
                     ui::work("Deleting", [&] {
-                        ui::report(t.name + "\nUninstalling...", 0, 0);
-                        console::uninstallTitle(t);
+                        for (const auto &t : titles) {
+                            ui::report(t.name + "\nUninstalling...", 0, 0);
+                            std::lock_guard<std::mutex> mcpGuard(mcpLock); // wait out any install write, then uninstall
+                            console::uninstallTitle(t);
+                        }
                     }, "");
                 })) {
-                if (baseFolder == t.folder) baseFolder.clear(), baseName.clear(), trySaveSettings();
-                ui::message("Deleted", t.name + " was removed.");
+                for (const auto &t : titles)
+                    if (baseFolder == t.folder) baseFolder.clear(), baseName.clear(), trySaveSettings();
+                ui::message("Deleted", titles.size() > 1 ? label + " and its extras were removed." : label + " was removed.");
                 load();
             }
         };
 
         if (pick == 0) {
-            removeTitle(chosen);
-        } else if (canBase && pick == 1) {
-            if (!downloadsIdle()) continue;
-            setBase(chosen);
-            ui::message("Base title", chosen.name + " is now selected as the base title.");
-        } else if (pick >= baseActions && pick - baseActions < (int) grp.addOns.size()) {
-            removeTitle(grp.addOns[pick - baseActions]);
+            std::vector<console::Title> all{chosen};
+            for (const auto &a : grp.addOns) all.push_back(a);
+            std::string body = "This permanently uninstalls \"" + chosen.name + "\"";
+            if (!grp.addOns.empty()) {
+                body += " and its ";
+                for (size_t i = 0; i < grp.addOns.size(); ++i) body += (i ? " and " : "") + grp.addOns[i].kind;
+            }
+            body += std::string(" from ") + deviceWord(chosen) + ". This cannot be undone.";
+            removeTitles(all, chosen.name, body);
+        } else if (pick >= 1 && pick - 1 < (int) grp.addOns.size()) {
+            const console::Title &a = grp.addOns[pick - 1];
+            removeTitles({a}, a.kind + " for " + chosen.name,
+                         "This permanently uninstalls the " + a.kind + " for \"" + chosen.name + "\" from " +
+                             deviceWord(a) + ". This cannot be undone.");
         }
     }
     return {};
@@ -1733,14 +1842,22 @@ ui::Result showGames() {
     }
     while (ui::running()) {
         onlineState.hideInstalled = library.hideInstalled; // the Settings toggle acts on this page
+        std::set<std::string> scanned; // Wii titles the console scan found installed, even ones WiiBeam never installed
+        {
+            std::lock_guard guard(installedLock);
+            scanned = scanInstalledIds;
+        }
         std::set<std::string> owned; // a Wii game ID is the same in every region up to its fourth letter
-        if (installedAnyRegion)
+        if (installedAnyRegion) {
             for (const auto &id : library.installed) owned.insert(id.substr(0, 3));
+            for (const auto &id : scanned)
+                if (id.size() == 6) owned.insert(id.substr(0, 3));
+        }
         for (auto &g : games)
-            g.installed = !g.id.empty() && (library.installed.count(g.id) || owned.count(g.id.substr(0, 3)));
+            g.installed = !g.id.empty() &&
+                          (library.installed.count(g.id) || scanned.count(g.id) || owned.count(g.id.substr(0, 3)));
         onlineState.favorites = library.favorites;
         onlineState.hideDemos = account.hideNonRetail;
-        onlineState.hideOversized = library.hideOversized;
         const ui::Result r = ui::library(games, onlineState, ui::GamesTab, "No games found.");
         if (r.tab != ui::NoTab) return r;
         if (r.index < 0) return r;
@@ -1841,6 +1958,7 @@ int engineLoop(void *) {
                 engineAlive = false;
                 return 0;
             }
+            if (defaultTarget) next->usb = defaultTarget == 1; // the setting may have changed since the game was added
             item = *next;
             activeId = item.id();
             ui::beginBackgroundItem(item.name);
@@ -1925,12 +2043,22 @@ void dropDownload(const std::string &id, const std::string &name) {
                          "Cancel download", "Keep going"))
             return;
     }
+    std::string package; // kept from an install that could not go on
     {
         std::lock_guard guard(queueLock);
-        if (activeId == id) return ui::cancelBackgroundItem();
-        std::erase_if(downloadQueue, [&](const QueueItem &q) { return q.id() == id; });
-        std::erase_if(endedDownloads, [&](const EndedItem &e) { return e.item.id() == id; });
+        if (activeId == id) {
+            ui::cancelBackgroundItem();
+            return ui::setQueueCount(downloadQueue.size() - 1); // it is gone as far as the user is concerned
+        }
+        auto drop = [&](const QueueItem &q) {
+            if (q.id() != id) return false;
+            package = q.isWiiU ? "nus_" + q.key : q.gameId;
+            return true;
+        };
+        std::erase_if(downloadQueue, drop);
+        std::erase_if(endedDownloads, [&](const EndedItem &e) { return drop(e.item); });
     }
+    if (!package.empty()) writeLater(packageFolder(package), std::nullopt);
     saveQueue();
 }
 
@@ -1972,7 +2100,8 @@ ui::Result showQueue() {
         };
         std::lock_guard guard(queueLock);
         for (const auto &q : downloadQueue)
-            if (q.id() == activeId) add(q, ui::DownloadRow::Active, "");
+            if (q.id() == activeId && (!ui::Reporter{true}.cancelled() || ui::backgroundInstalling())) // cancelled: hidden at once
+                add(q, ui::DownloadRow::Active, "");
         for (const auto &q : downloadQueue)
             if (q.id() != activeId) add(q, ui::DownloadRow::Waiting, "");
         for (const auto &e : endedDownloads)
@@ -2051,8 +2180,7 @@ void editDownloadsSettings() {
     int at = 0;
     while (ui::running()) {
         const char *target = defaultTarget == 1 ? "USB storage" : defaultTarget == 2 ? "Console memory" : "Ask each time";
-        const uint64_t downloaded = folderSize(DOWNLOADS);
-        enum Act { Target, DlLoc, Base, TurnOff, DeleteImgs };
+        enum Act { Target, DlLoc, TurnOff };
         std::vector<ui::Choice> rows;
         std::vector<Act> acts;
         auto add = [&](Act a, const std::string &t, const std::string &d) {
@@ -2062,12 +2190,8 @@ void editDownloadsSettings() {
         add(Target, "Install target", std::string(target) + " — where finished games are installed.");
         add(DlLoc, "Download location",
             std::string(downloadLocationName(downloadLocation)) + " — temporary storage for downloads (SD recommended).");
-        add(Base, "Wii base title",
-            baseFolder.empty() ? "Not set — only needed for installing Wii games." : baseName + " — donor title for Wii games.");
         add(TurnOff, "Turn off when done",
             shutdownWhenDone ? "On — shuts down the Wii U after installing." : "Off — stays on after installing.");
-        if (downloaded > 0)
-            add(DeleteImgs, "Delete saved Wii downloads", sizeText(downloaded) + " in wiibeam/downloads.");
         const ui::Result r = ui::list("Downloads & storage", rows, at);
         if (r.index < 0) break;
         at = r.focus;
@@ -2094,22 +2218,9 @@ void editDownloadsSettings() {
             }
             break;
         }
-        case Base:
-            if (downloadsIdle() && chooseBase()) ui::message("Wii base title", "Wii games will use this title.");
-            break;
         case TurnOff:
             shutdownWhenDone = !shutdownWhenDone;
             trySaveSettings();
-            break;
-        case DeleteImgs:
-            if (downloadsIdle() && ui::confirm("Delete saved Wii downloads",
-                            "Delete " + sizeText(downloaded) + " of saved Wii download files? Installed games are not affected.",
-                            "Delete")) {
-                ui::work("Deleting", [&] {
-                    console::removeFolder(DOWNLOADS);
-                    mkdir(DOWNLOADS.c_str(), 0777);
-                }, "");
-            }
             break;
         }
     }
@@ -2125,9 +2236,7 @@ void editWiiFilters() {
         };
         const int pick = ui::list("Wii filters",
                                   {row(account.hideNonRetail, "Hide demos & prototypes",
-                                       "Demos, kiosks, samples and prototypes."),
-                                   row(library.hideOversized, "Hide oversized (> 4 GB)",
-                                       "Hide Wii games too large for a single FAT32 file.")},
+                                       "Demos, kiosks, samples and prototypes.")},
                                   at)
                              .index;
         if (pick < 0) break;
@@ -2137,9 +2246,6 @@ void editWiiFilters() {
             saveAccount();
             if (catalog.loaded())
                 attempt("Games", [&] { ui::work("Games", [&] { catalog.load(account.hideNonRetail, [] { return !ui::cancelled(); }); }); });
-        } else if (pick == 1) {
-            library.hideOversized = !library.hideOversized;
-            trySaveSettings();
         }
     }
 }
@@ -2149,7 +2255,6 @@ void editLibrarySettings() {
     while (ui::running()) {
         std::string wiiSummary;
         if (account.hideNonRetail) wiiSummary += "demos";
-        if (library.hideOversized) wiiSummary += (wiiSummary.empty() ? "" : ", ") + std::string(">4 GB");
         std::string wiiuSummary;
         if (wiiuLibrary.hideDemos) wiiuSummary += "demos";
         if (wiiuLibrary.hideApps) wiiuSummary += (wiiuSummary.empty() ? "" : ", ") + std::string("apps");
@@ -2164,8 +2269,7 @@ void editLibrarySettings() {
                            "Hiding an installed game also hides its other regions."),
                       {"Wii filters", wiiSummary.empty() ? "Showing all categories" : "Hiding: " + wiiSummary},
                       {"Wii U filters",
-                       wiiuSummary.empty() ? "Showing all categories" : "Hiding: " + wiiuSummary},
-                      {"Download all artwork", "Pre-cache missing Wii & Wii U covers."}},
+                       wiiuSummary.empty() ? "Showing all categories" : "Hiding: " + wiiuSummary}},
                      at)
                 .index;
         if (pick < 0) break;
@@ -2180,8 +2284,6 @@ void editLibrarySettings() {
             editWiiFilters();
         } else if (pick == 3) {
             editWiiUFilters();
-        } else if (pick == 4) {
-            runFirstRunWarmup(true);
         }
     }
 }

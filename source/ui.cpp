@@ -206,6 +206,12 @@ void bar(SDL_Rect r, double part, SDL_Color col = ACCENT) {
     if (w > 0) fill({r.x, r.y, std::max(w, r.h), r.h}, col, r.h / 2);
 }
 
+// An on/off switch, 62 pixels wide and centred on y.
+void drawSwitch(int x, int y, bool on) {
+    fill({x, y - 17, 62, 34}, on ? GOOD : TRACK, 17);
+    fill({on ? x + 33 : x + 5, y - 12, 24, 24}, TEXT, 12);
+}
+
 void spinner(int x, int y, SDL_Color col = ACCENT) {
     for (int i = 0; i < 8; i++) {
         double a = i * M_PI / 4;
@@ -1065,11 +1071,7 @@ Result list(const std::string &title, const std::vector<Choice> &items, int star
             const int textRightPad = c.toggle >= 0 ? 116 : 64;
             middle(c.title, r.x + 32, r.y + (two ? 32 : row / 2), LARGE, TEXT, Left, r.w - textRightPad);
             if (c.toggle >= 0) {
-                const bool enabled = (c.toggle == 1);
-                SDL_Rect sw{r.x + r.w - 92, r.y + (row - 34) / 2, 62, 34};
-                fill(sw, enabled ? GOOD : TRACK, 17);
-                const int kx = enabled ? (sw.x + sw.w - 29) : (sw.x + 5);
-                fill({kx, sw.y + 5, 24, 24}, TEXT, 12);
+                drawSwitch(r.x + r.w - 92, r.y + row / 2, c.toggle == 1);
             }
             if (c.percent >= 0) {
                 bar({r.x + r.w - 372, r.y + 62, 340, 14}, c.percent / 100.0);
@@ -1154,14 +1156,16 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             const std::string norm = canonicalRegion(state.region);
             if (!norm.empty()) state.region = norm;
         }
+        // Hidden by a category filter set in Settings (not by the user's current search/region/genre pick). The same
+        // test gates the grid and the filter option lists, so a hidden category never offers its genre or region.
+        auto hiddenByCategory = [&](const Game &g) {
+            return (state.hideInstalled && g.installed) || (state.hideDemos && g.demo) || (state.hideApps && g.app) ||
+                   (state.hideVC && g.vc);
+        };
         for (int i = 0; i < (int) games.size(); i++) {
             const std::string favKey = games[i].id.empty() ? games[i].key : games[i].id;
             if (state.favoritesOnly && state.favorites.find(favKey) == state.favorites.end()) continue;
-            if (state.hideInstalled && games[i].installed) continue;
-            if (state.hideDemos && games[i].demo) continue;
-            if (state.hideApps && games[i].app) continue;
-            if (state.hideVC && games[i].vc) continue;
-            if (state.hideOversized && games[i].size >= 4000000000ull) continue;
+            if (hiddenByCategory(games[i])) continue;
             auto genres = installedView ? split(games[i].genre) : normalizeGenres(games[i].genre);
             if (!state.genre.empty() && std::find(genres.begin(), genres.end(), state.genre) == genres.end()) continue;
             if (!state.region.empty() && gameRegion(games[i]) != state.region) continue;
@@ -1272,6 +1276,7 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
         if (region) {
             std::set<std::string> names;
             for (auto &g : games) {
+                if (hiddenByCategory(g)) continue;
                 std::string reg = gameRegion(g);
                 if (!reg.empty()) names.insert(reg);
             }
@@ -1288,8 +1293,10 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
         if (genre) {
             if (installedView) {
                 std::set<std::string> names;
-                for (auto &g : games)
+                for (auto &g : games) {
+                    if (hiddenByCategory(g)) continue;
                     for (auto &n : split(g.genre)) names.insert(n);
+                }
                 std::vector<Choice> choices{{"All consoles"}};
                 int at = 0, gi = 0;
                 for (auto &n : names) {
@@ -1303,6 +1310,7 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             } else {
                 std::set<std::string> genreNames, regionNames;
                 for (auto &g : games) {
+                    if (hiddenByCategory(g)) continue;
                     for (auto &n : normalizeGenres(g.genre)) genreNames.insert(n);
                     std::string r = gameRegion(g);
                     if (!r.empty()) regionNames.insert(r);
@@ -2121,6 +2129,9 @@ Result downloads(const std::function<std::vector<DownloadRow>()> &provide,
         int content = 48;
         for (const auto &r : rows) content += height(r) + 14;
 
+        const bool busy = std::any_of(rows.begin(), rows.end(), [](const DownloadRow &r) {
+            return r.state == DownloadRow::Active || r.state == DownloadRow::Waiting;
+        });
         int y = s.beginScroll({0, HEADER, W, H - HEADER - FOOTER}, content) + 28;
         for (int i = 0; i < n; i++) {
             const SDL_Rect rc{60, y, W - 120, height(rows[i])};
@@ -2135,9 +2146,13 @@ Result downloads(const std::function<std::vector<DownloadRow>()> &provide,
         s.endScroll();
 
         std::vector<Hint> hints{{R, "L R", "Tabs"}};
-        const bool busy = std::any_of(rows.begin(), rows.end(), [](const DownloadRow &r) {
-            return r.state == DownloadRow::Active || r.state == DownloadRow::Waiting;
-        });
+        if (job.shutdownFlag) { // the same setting as in Settings
+            if (s.pressed(PLUS)) {
+                *job.shutdownFlag = !*job.shutdownFlag;
+                if (job.onShutdownChange) job.onShutdownChange();
+            }
+            hints.push_back({PLUS, "+", *job.shutdownFlag ? "Turn off when done: On" : "Turn off when done: Off"});
+        }
         if (busy) hints.push_back({X, "X", "Screen off"});
         const bool sleep = busy && s.pressed(X);
         bool wanted = false;
@@ -2161,7 +2176,8 @@ Result downloads(const std::function<std::vector<DownloadRow>()> &provide,
                 offer(DownloadsAction::Remove, A, "A", "Remove");
             } else {
                 if (r.state == DownloadRow::Failed) offer(DownloadsAction::Retry, Y, "Y", "Try again");
-                offer(DownloadsAction::Remove, A, "A", "Remove");
+                // An installed game stays installed: only its line goes away.
+                offer(DownloadsAction::Remove, A, "A", r.state == DownloadRow::Done ? "Clear from list" : "Remove");
             }
         }
         s.hints(hints);

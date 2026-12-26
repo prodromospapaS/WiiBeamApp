@@ -1,6 +1,7 @@
 #include "console.h"
 #include "ui.h"
 #include <algorithm>
+#include <atomic>
 #include <coreinit/filesystem_fsa.h>
 #include <coreinit/ios.h>
 #include <coreinit/mcp.h>
@@ -10,10 +11,13 @@
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
+#include <exception>
 #include <memory>
 #include <mocha/mocha.h>
+#include <mutex>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <thread>
 #include <unistd.h>
 
 namespace {
@@ -69,14 +73,60 @@ std::string xmlText(const std::string &file, const std::string &tag) {
 }
 
 struct InstallState {
-    volatile bool done = false;
-    volatile IOSError result = IOS_ERROR_OK;
+    std::atomic<bool> done{false}; // set last, from another core
+    IOSError result = IOS_ERROR_OK;
 };
 
 void installDone(IOSError result, void *context) {
     auto *s = static_cast<InstallState *>(context);
     s->result = result;
     s->done = true;
+}
+
+constexpr uint32_t STALL_SECONDS = 300, ABORT_SECONDS = 30;
+const char *const STALLED = "The install stopped moving for 5 minutes, so it was cancelled. Check the USB drive and its power, then try again.";
+const char *const RESTART = "The Wii U's installer has stopped answering. Restart the console, then add the game again. It will not be downloaded again.";
+
+struct InstallJob {
+    std::string path, name;
+    bool usb = false;
+    std::mutex lock; // guards everything below
+    uint64_t done = 0, total = 0;
+    uint32_t contents = 0;
+    bool abort = false, finished = false;
+    std::exception_ptr error;
+};
+
+// Written and closed line by line, so the file shows the last step reached. Starts over at each install.
+void installLog(const std::string &step, bool first = false) {
+    static const OSTime start = OSGetTime();
+    if (FILE *f = fopen("fs:/vol/external01/wiibeam/install.log", first ? "w" : "a")) {
+        fprintf(f, "%us %s\n", (unsigned) OSTicksToSeconds(OSGetTime() - start), step.c_str());
+        fclose(f);
+    }
+}
+
+uint64_t packageSize(const std::string &folder) {
+    uint64_t total = 0;
+    if (DIR *d = opendir(folder.c_str())) {
+        while (dirent *e = readdir(d)) {
+            struct stat st {};
+            if (e->d_name[0] != '.' && stat((folder + "/" + e->d_name).c_str(), &st) == 0) total += (uint64_t) st.st_size;
+        }
+        closedir(d);
+    }
+    return total;
+}
+
+// The system gives a USB drive slot 1 or 2. "storage_usb:" stands for whichever holds the Wii U drive.
+std::atomic<int> usbSlot{1};
+std::mutex usbLock;
+
+// Readable folder for an installed title's system path, or empty if it is on neither drive.
+std::string titleFolder(const std::string &path, std::string &device) {
+    if (path.rfind("/vol/storage_usb0", 0) == 0) return device = "USB", "storage_usb:" + path.substr(18);
+    if (path.rfind("/vol/storage_mlc01", 0) == 0) return device = "NAND", "storage_mlc:" + path.substr(18);
+    return "";
 }
 } // namespace
 
@@ -86,6 +136,7 @@ void init() {
     if (mocha) {
         Mocha_MountFS("storage_usb", nullptr, "/vol/storage_usb01");
         Mocha_MountFS("storage_mlc", nullptr, "/vol/storage_mlc01");
+        usbAttached(); // finds the slot
     }
 }
 
@@ -102,7 +153,18 @@ bool signaturePatches() {
     return exists(std::string(env) + "/modules/setup/01_sigpatches.rpx");
 }
 
-bool usbAttached() { return exists("storage_usb:/usr"); }
+bool usbAttached() {
+    if (!mocha) return false;
+    std::lock_guard guard(usbLock);
+    if (exists("storage_usb:/usr")) return true;
+    for (int slot : {2, 1}) { // ends on slot 1, the usual one
+        Mocha_UnmountFS("storage_usb");
+        Mocha_MountFS("storage_usb", nullptr, slot == 1 ? "/vol/storage_usb01" : "/vol/storage_usb02");
+        usbSlot = slot;
+        if (exists("storage_usb:/usr")) return true;
+    }
+    return false;
+}
 
 std::vector<Title> wiiTitles() {
     if (!mocha) throw Error("Aroma's MochaPayload is needed to read installed titles. Update Aroma and try again.");
@@ -116,16 +178,9 @@ std::vector<Title> wiiTitles() {
     for (uint32_t i = 0; i < found && i < (uint32_t) count; i++) {
         const auto &t = list.get()[i];
         std::string path(t.path, strnlen(t.path, sizeof t.path));
-        std::string folder, device;
-        if (path.rfind("/vol/storage_usb01", 0) == 0) {
-            folder = "storage_usb:" + path.substr(18);
-            device = "USB";
-        } else if (path.rfind("/vol/storage_mlc01", 0) == 0) {
-            folder = "storage_mlc:" + path.substr(18);
-            device = "NAND";
-        } else {
-            continue;
-        }
+        std::string device;
+        const std::string folder = titleFolder(path, device);
+        if (folder.empty()) continue;
         if (!exists(folder + "/code/fw.img") || !exists(folder + "/code/htk.bin")) continue;
         std::string name = xmlText(folder + "/meta/meta.xml", "shortname_en");
         const bool injected = path.find("/00050002/") != std::string::npos;
@@ -153,16 +208,9 @@ std::vector<Title> installedTitles() {
         const uint32_t high = (uint32_t) (t.titleId >> 32);
         if (high != 0x00050000 && high != 0x00050002 && high != 0x0005000E && high != 0x0005000C) continue;
         std::string path(t.path, strnlen(t.path, sizeof t.path));
-        std::string folder, device;
-        if (path.rfind("/vol/storage_usb01", 0) == 0) {
-            folder = "storage_usb:" + path.substr(18);
-            device = "USB";
-        } else if (path.rfind("/vol/storage_mlc01", 0) == 0) {
-            folder = "storage_mlc:" + path.substr(18);
-            device = "NAND";
-        } else {
-            continue;
-        }
+        std::string device;
+        const std::string folder = titleFolder(path, device);
+        if (folder.empty()) continue;
         const bool isWii = exists(folder + "/code/fw.img") && exists(folder + "/code/htk.bin");
         const bool injected = high == 0x00050002;
         std::string kind = isWii                  ? (injected ? "Wii" : "Wii VC")
@@ -233,17 +281,29 @@ uint64_t freeSpace(const std::string &folder) {
     return (uint64_t) s.f_bavail * (s.f_frsize ? s.f_frsize : s.f_bsize);
 }
 
-void install(const std::string &folderOnSd, bool usb, const std::string &name) {
+// Runs on a thread of its own, because any call to the system installer can block for good when a drive has a problem.
+static void runInstall(InstallJob &job) {
+    installLog(job.name + " (" + job.path + ") to " + (job.usb ? "USB" : "console memory"), true);
+    if (job.usb && !usbAttached()) throw InstallBlocked("The USB drive was not found. Check its cable, then try again.");
+    installLog("USB slot " + std::to_string(usbSlot));
+    const uint64_t needed = packageSize("fs:/vol/external01/" + job.path);
+    const uint64_t free = freeSpace(job.usb ? "storage_usb:/" : "storage_mlc:/");
+    installLog("size " + std::to_string(needed) + ", free " + (free == UINT64_MAX ? "unknown" : std::to_string(free)));
+    if (free < needed)
+        throw InstallBlocked(job.usb ? "The USB drive does not have enough free space for this game."
+                                     : "The console memory does not have enough free space for this game.");
+
     Mcp mcp;
-    const std::string path = "/vol/app_sd/" + folderOnSd;
+    const std::string path = "/vol/app_sd/" + job.path;
     auto info = aligned<MCPInstallInfo>(sizeof(MCPInstallInfo));
     if (int e = MCP_InstallGetInfo(mcp.handle, path.c_str(), info.get()))
         throw Error("The console does not accept this package (" + code(e) + ").");
-    auto target = usb ? MCP_INSTALL_TARGET_USB : MCP_INSTALL_TARGET_MLC;
-    if (int e = MCP_InstallSetTargetDevice(mcp.handle, target))
-        throw Error("The install location is not available (" + code(e) + ").");
-    if (int e = MCP_InstallSetTargetUsb(mcp.handle, target))
-        throw Error("The install location is not available (" + code(e) + ").");
+    installLog("package accepted");
+    if (int e = MCP_InstallSetTargetDevice(mcp.handle, job.usb ? MCP_INSTALL_TARGET_USB : MCP_INSTALL_TARGET_MLC))
+        throw InstallBlocked("The install location is not available (" + code(e) + ").");
+    if (int e = MCP_InstallSetTargetUsb(mcp.handle, job.usb ? (int) usbSlot : 0))
+        throw InstallBlocked("The install location is not available (" + code(e) + ").");
+    installLog("location set");
 
     auto pathBuffer = aligned<char>(0x280);
     auto vec = aligned<IOSVec>(0x40);
@@ -254,20 +314,86 @@ void install(const std::string &folderOnSd, bool usb, const std::string &name) {
     InstallState state;
     if (int e = IOS_IoctlvAsync(mcp.handle, MCP_INSTALL_ASYNC, 1, 0, vec.get(), installDone, &state))
         throw Error("The install could not start (" + code(e) + ").");
+    installLog("started");
+    bool aborted = false, moved = false;
     while (!state.done) { // must finish: the system still uses the buffers above
-        MCP_InstallGetProgress(mcp.handle, progress.get());
-        bool known = progress->inProgress == 1;
-        ui::report(name, known ? progress->sizeProgress : 0, known ? progress->sizeTotal : 0);
+        const bool known = !MCP_InstallGetProgress(mcp.handle, progress.get()) && progress->inProgress == 1;
+        bool abort;
+        {
+            std::lock_guard guard(job.lock);
+            if (known) {
+                job.done = progress->sizeProgress;
+                job.total = progress->sizeTotal;
+                job.contents = progress->contentsProgress;
+            }
+            abort = job.abort;
+        }
+        if (known && !moved) installLog("writing"), moved = true;
+        if (abort && !aborted) {
+            aborted = true;
+            installLog("no progress, aborting: " + code(MCP_InstallTitleAbort(mcp.handle)));
+        }
         OSSleepTicks(OSMillisecondsToTicks(50));
     }
     const uint32_t e = (uint32_t) state.result;
+    installLog("result " + code(e));
     if (!e) return;
-    if (e == 0xFFFCFFE9) throw Error("The install location cannot be used. Is the USB drive connected?");
-    if (e == 0xFFFCFFE4) throw Error("There is not enough space to install this game.");
+    if (aborted) throw InstallBlocked(STALLED);
+    if (e == 0xFFFCFFE9) throw InstallBlocked("The install location cannot be used. Is the USB drive connected?");
+    if (e == 0xFFFCFFE4) throw InstallBlocked("There is not enough space to install this game.");
     if ((e & 0xFFFF0000) == 0xFFFB0000)
         throw Error("The console refused the package (" + code(e) +
                     "). Check that Aroma's signature patches are active.");
     throw Error("The install failed (" + code(e) + ").");
+}
+
+void install(const std::string &folderOnSd, bool usb, const std::string &name) {
+    static std::atomic<bool> stuck{false}; // an earlier install never let go of the system installer
+    if (stuck) throw InstallBlocked(RESTART);
+    auto job = std::make_shared<InstallJob>(); // shared, because a stuck thread outlives this function
+    job->path = folderOnSd;
+    job->name = name;
+    job->usb = usb;
+    std::thread([job] {
+        std::exception_ptr error;
+        try {
+            runInstall(*job);
+        } catch (...) {
+            error = std::current_exception();
+        }
+        std::lock_guard guard(job->lock);
+        job->error = error;
+        job->finished = true;
+    }).detach();
+
+    uint64_t done = 0;
+    uint32_t contents = 0;
+    OSTime moved = OSGetTime();
+    while (true) {
+        {
+            std::lock_guard guard(job->lock);
+            if (job->finished) {
+                if (job->error) std::rethrow_exception(job->error);
+                return;
+            }
+            const OSTime now = OSGetTime();
+            if (job->done != done || job->contents != contents) {
+                done = job->done;
+                contents = job->contents;
+                if (!job->abort) moved = now;
+            }
+            const uint32_t still = (uint32_t) OSTicksToSeconds(now - moved);
+            if (still >= STALL_SECONDS) job->abort = true;
+            if (still >= STALL_SECONDS + ABORT_SECONDS) {
+                stuck = true;
+                break;
+            }
+            ui::report(name, job->done, job->total);
+        }
+        OSSleepTicks(OSMillisecondsToTicks(100));
+    }
+    installLog("the system installer did not answer");
+    throw InstallBlocked(RESTART);
 }
 
 void removeFolder(const std::string &folder) {

@@ -9,7 +9,11 @@ namespace console {
 void init() {}
 void cleanup() {}
 bool signaturePatches() { return true; }
-bool usbAttached() { return true; }
+// PREVIEW_USB_MISSING=n: the USB drive is not found the first n times.
+bool usbAttached() {
+    static int missing = getenv("PREVIEW_USB_MISSING") ? atoi(getenv("PREVIEW_USB_MISSING")) : 0;
+    return missing-- <= 0;
+}
 
 std::vector<Title> wiiTitles() {
     std::string base = getenv("PREVIEW_BASE");
@@ -39,9 +43,13 @@ bool sdSpace(uint64_t &free, uint64_t &total) {
     return true;
 }
 
-void install(const std::string &folder, bool, const std::string &name) {
+// PREVIEW_INSTALL_BLOCKED=1: the first install cannot go on.
+void install(const std::string &folder, bool usb, const std::string &name) {
+    static bool blocked = getenv("PREVIEW_INSTALL_BLOCKED");
+    printf("install %s to %s\n", folder.c_str(), usb ? "USB" : "console memory");
     for (const char *f : {"title.tmd", "title.tik", "title.cert", "00000000.app"})
         if (!std::filesystem::exists("fs:/vol/external01/" + folder + "/" + f)) throw Error(std::string("No ") + f);
+    if (blocked) blocked = false, throw InstallBlocked("The install stopped moving for 5 minutes, so it was cancelled.");
     for (int i = 0; i <= 100; i++) {
         ui::report(name, i * 1000000, 100000000);
         SDL_Delay(20);

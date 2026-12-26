@@ -26,7 +26,16 @@ std::string fetch(const std::string &url, const std::function<bool()> &proceed);
 std::string post(const std::string &url, const std::vector<std::pair<std::string, std::string>> &fields,
                  const std::vector<std::string> &headers, const std::function<bool()> &proceed);
 
-// Streams `url` to `destPath`, resuming a half-finished `destPath.part` if one is there. `size` is the expected
+// FAT32 on the Wii U SD card holds at most 4 GiB per file, so large downloads (e.g. dual-layer Wii .zip archives)
+// are split across contiguous parts: `path`, `path.1`, `path.2`, ...
+constexpr uint64_t SPLIT_PART_SIZE = 0xFFFF8000ull; // 4 GiB less 32 KiB
+constexpr int MAX_SPLIT_PARTS = 16;
+std::string splitPartName(const std::string &path, int index);
+uint64_t splitSize(const std::string &path);
+void removeSplit(const std::string &path);
+
+// Streams `url` to `destPath` (splitting into `destPath`, `destPath.1`, ... when larger than SPLIT_PART_SIZE),
+// resuming a half-finished `destPath.part` (and any `destPath.part.N`) if present. `size` is the expected
 // length (0 if unknown). `headers` are extra request headers (for sign-in cookies or keys). Uses up to
 // `connections` parallel ranges when the server and size allow, and falls back to one stream otherwise.
 // `progress(done, total)` is called as bytes arrive. Throws AuthError if the server wants a sign-in, Error on other

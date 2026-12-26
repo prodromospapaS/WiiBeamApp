@@ -102,6 +102,12 @@ std::string tga(const Picture &p, int bits) {
         for (int x = 0; x < w; x++)
             for (int b = 0; b < bytes; b++) out += (char) (row[x] >> b * 8);
     }
+    // TGA 2.0 footer: 4-byte extension-area offset (none) + 4-byte developer-area offset (none) + the signature.
+    // The Wii U Menu's image loader requires it; without it every title shows as corrupted. (Emulators don't care,
+    // which is why this was never caught off-console.) Nintendo's own iconTex/bootTex files all carry it.
+    out.append(8, '\0');
+    out.append("TRUEVISION-XFILE.", 17);
+    out += '\0';
     return out;
 }
 } // namespace
@@ -190,7 +196,7 @@ Pictures fetch(const std::string &id, const std::function<bool()> &proceed) {
     Pictures p;
     if (id.size() != 6) return p;
     std::string regions(1, id[3]);
-    for (char r : std::string("EPJK"))
+    for (char r : std::string("EPDFSIHXYZUKJW")) // the icon pack files a game under many region letters, not just E/P/J/K
         if (r != id[3]) regions += r;
     for (char r : regions) { // artwork is often only there for one region
         const std::string folder = "https://raw.githubusercontent.com/UWUVCI-Prime/UWUVCI-Images/master/wii/" + id.substr(0, 3) +

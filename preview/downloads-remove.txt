@@ -1,0 +1,35 @@
+# Removing a waiting game and cancelling the running one both take effect at once.
+until Wii
+wait 2000
+key RIGHT
+key RIGHT
+key A
+wait 600
+key PLUS
+wait 1200
+key B
+until Wii
+key RIGHT
+key A
+wait 600
+key PLUS
+wait 1200
+key B
+until Wii
+key L
+key L
+until Downloads
+key DOWN
+wait 200
+shot B0-two
+key A
+shot B1-removed-at-once
+wait 300
+key A
+until Cancel this download?
+key A
+until Downloads
+shot B2-cancelled-at-once
+wait 3000
+shot B3-later
+quit

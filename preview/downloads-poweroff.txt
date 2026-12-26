@@ -1,0 +1,37 @@
+# "Turn off when done" on the Downloads page: with + and by touch, then the countdown once everything is installed.
+until Wii
+wait 2000
+key RIGHT
+key RIGHT
+key A
+wait 600
+key PLUS
+wait 1500
+key B
+until Wii
+key LEFT
+key A
+wait 600
+key PLUS
+wait 1500
+key B
+until Wii
+key L
+key L
+until Downloads
+key DOWN
+wait 300
+shot A0-off
+key PLUS
+wait 300
+shot A1-on
+tap 800 688
+wait 300
+shot A2-touched-off
+key PLUS
+wait 300
+until Installed
+wait 1500
+shot A3-countdown
+wait 12000
+shot A4-never

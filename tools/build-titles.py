@@ -39,14 +39,14 @@ def region_of(mask):
     if m & 2:
         return "USA"
     if m & 4:
-        return "EUR"
+        return "Europe"
     if m & 1:
-        return "JPN"
+        return "Japan"
     return ""
 
 
 def region_letter(region):
-    return {"USA": "E", "EUR": "P", "JPN": "J"}.get(region, "")
+    return {"USA": "E", "Europe": "P", "Japan": "J"}.get(region, "")
 
 
 def norm(s):
@@ -130,6 +130,62 @@ def game_code(art):
     return art[:3] + art[4:] if len(art) >= 4 else art
 
 
+def canonical_genre(raw):
+    k = raw.strip().lower()
+    if not k or k in ("sci-fi", "fantasy", "historic", "modern day", "traditional"):
+        return ""
+    if "horror" in k:
+        return "Horror"
+    if "platform" in k:
+        return "Platformer"
+    if "shoot" in k or k == "run and gun":
+        return "Shooter"
+    if "fighting" in k or k in ("martial arts", "wrestling", "boxing"):
+        return "Fighting"
+    if "rpg" in k or "role-play" in k or k in ("mmorpg", "roguelike"):
+        return "Role-Playing"
+    if "racing" in k:
+        return "Racing"
+    if k in ("music", "rhythm", "karaoke", "dance"):
+        return "Music & Rhythm"
+    if k in ("health", "fitness", "exercise", "coaching"):
+        return "Fitness & Health"
+    if k in ("party", "board game", "cards", "chess", "poker", "trivia", "pinball") or "tanque" in k:
+        return "Party & Board"
+    if k in ("sports", "football", "soccer", "golf", "baseball", "basketball", "hockey", "tennis",
+             "table tennis", "volleyball", "cricket", "rugby", "skateboarding", "snowboarding",
+             "surfing", "ski", "fishing", "hunting", "bowling", "billiards", "darts"):
+        return "Sports"
+    if k in ("puzzle", "hidden object"):
+        return "Puzzle"
+    if "strategy" in k or k in ("wargame", "tower defense"):
+        return "Strategy"
+    if "simulation" in k or k in ("cooking", "virtual pet"):
+        return "Simulation"
+    if k in ("adventure", "point-and-click", "interactive fiction"):
+        return "Adventure"
+    if k in ("action", "beat 'em up", "stealth action", "interactive movie"):
+        return "Action"
+    if k in ("arcade", "compilation"):
+        return "Arcade"
+    if k in ("educational", "drawing"):
+        return "Educational"
+    if k in ("software", "multimedia", "emulator", "apps & media"):
+        return "Apps & Media"
+    if k in ("demo", "sampler"):
+        return "Demo"
+    return raw.strip().title()
+
+
+def normalize_genres(raw):
+    out = []
+    for part in raw.split(","):
+        g = canonical_genre(part)
+        if g and g not in out:
+            out.append(g)
+    return ", ".join(out[:3])
+
+
 def index_gametdb(xml):
     # norm(any known name for the game) -> list of {letter, art, syn, genre, title}.
     # Indexing every locale title and the name attribute (not just the EN title) lets many
@@ -145,7 +201,7 @@ def index_gametdb(xml):
         genre = ""
         mg = re.search(r"<genre>([^<]*)</genre>", b)
         if mg:
-            genre = mg.group(1).split(",")[0].strip().title()
+            genre = normalize_genres(mg.group(1))
         locales = re.findall(r'<locale lang="([^"]+)">(.*?)</locale>', b, re.S)
         inner = next((v for lang, v in locales if lang.upper() == "EN"), locales[0][1] if locales else "")
         names = []  # every name this game is known by, English title preferred for display
@@ -236,6 +292,37 @@ def main():
     if not rows:
         print("[titles] parsed 0 titles; keeping existing catalog", file=sys.stderr)
         return 0
+
+    # Ensure every region release of the same game shares the exact same genre string.
+    from collections import Counter, defaultdict
+    region_rank = {"USA": 3, "Europe": 2, "Japan": 1}
+    by_title = defaultdict(list)
+    for i, row in enumerate(rows):
+        key = norm(row[0])
+        if key:
+            by_title[key].append(i)
+    unified = 0
+    for key, idxs in by_title.items():
+        genres = [rows[i][3] for i in idxs if rows[i][3]]
+        if not genres or len(set(genres)) == 1 and len(genres) == len(idxs):
+            continue
+        counts = Counter(genres)
+        best = max(
+            counts.keys(),
+            key=lambda g: (
+                counts[g],
+                max((region_rank.get(rows[i][2], 0) for i in idxs if rows[i][3] == g), default=0),
+                len(g.split(",")),
+                g,
+            ),
+        )
+        for i in idxs:
+            if rows[i][3] != best:
+                d, t, r, _, a, desc = rows[i]
+                rows[i] = (d, t, r, best, a, desc)
+                unified += 1
+    if unified:
+        print(f"[titles] unified genres on {unified} cross-region title(s)")
 
     rows.sort(key=lambda r: r[0].lower())
     with open(OUT, "w", encoding="utf-8", newline="\n") as f:

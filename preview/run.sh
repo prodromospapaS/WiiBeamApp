@@ -9,5 +9,5 @@ dir=$(pwd -W 2>/dev/null || pwd)
 docker build -q -t wiibeam-tests - < tests/Dockerfile >/dev/null
 docker build -q -t wiibeam-preview - < preview/Dockerfile >/dev/null
 mkdir -p build/preview
-docker run --rm --init -e SANITIZE --security-opt seccomp=unconfined --tmpfs /tmp:exec,size=2g -v "$dir:/src:ro" -v "$dir/build/preview:/out" wiibeam-preview \
+docker run --rm --init -e SANITIZE -e PREVIEW_USB_MISSING -e PREVIEW_INSTALL_BLOCKED --security-opt seccomp=unconfined --tmpfs /tmp:exec,size=2g -v "$dir:/src:ro" -v "$dir/build/preview:/out" wiibeam-preview \
   sh /src/preview/inside.sh "${@:-tour.txt}"

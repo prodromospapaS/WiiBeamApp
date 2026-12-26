@@ -51,8 +51,8 @@ By default the download is deleted once the game is installed, and a stopped dow
 and to resume stopped downloads. **Settings → Downloaded games** shows their size and deletes them, and **Settings →
 SD card** shows the card's free space.
 
-The Wii U reads only FAT32 SD cards, which hold at most 4 GB per file, so extracted disc images are saved in parts
-(`.iso`, `.is1`, ...). A few Archive.org downloads are themselves a single file over 4 GB; those cannot be downloaded.
+The Wii U reads only FAT32 SD cards, which hold at most 4 GB per file, so large downloads (`.zip`, `.zip.1`, ...)
+and extracted disc images (`.iso`, `.is1`, ...) are automatically split into FAT32-safe parts.
 
 ### Wii U titles
 

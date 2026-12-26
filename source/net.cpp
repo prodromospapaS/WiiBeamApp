@@ -425,8 +425,96 @@ bool downloadParallel(const std::string &url, const std::string &partPath, uint6
 }
 #endif
 
+// Sequential writer that splits output across FAT32-safe parts (`base`, `base.1`, `base.2`, ...) of SPLIT_PART_SIZE.
+struct SplitWriter {
+    std::string base;
+    int fd = -1;
+    int part = 0;
+    uint64_t inPart = 0;
+    uint64_t totalWritten = 0;
+    int lastErr = 0;
+
+    ~SplitWriter() { close(); }
+
+    void close() {
+        if (fd >= 0) {
+            ::close(fd);
+            fd = -1;
+        }
+    }
+
+    // Opens at the end of existing contiguous parts (or truncates to 0 if `resume == 0`).
+    bool openAt(uint64_t resume) {
+        close();
+        if (resume == 0) {
+            net::removeSplit(base);
+            part = 0;
+            inPart = 0;
+            totalWritten = 0;
+            fd = ::open(net::splitPartName(base, 0).c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            if (fd < 0) lastErr = errno;
+            return fd >= 0;
+        }
+        part = (int) (resume / net::SPLIT_PART_SIZE);
+        inPart = resume % net::SPLIT_PART_SIZE;
+        totalWritten = resume;
+        if (part >= net::MAX_SPLIT_PARTS) {
+            lastErr = EFBIG;
+            return false;
+        }
+        if (inPart == 0) {
+            // Exact boundary after a full previous part: start the next part fresh.
+            fd = ::open(net::splitPartName(base, part).c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            if (fd < 0) lastErr = errno;
+            return fd >= 0;
+        }
+        fd = ::open(net::splitPartName(base, part).c_str(), O_WRONLY | O_CREAT, 0666);
+        if (fd < 0) {
+            lastErr = errno;
+            return false;
+        }
+        if (lseek(fd, 0, SEEK_END) < 0) {
+            lastErr = errno;
+            close();
+            return false;
+        }
+        return true;
+    }
+
+    bool nextPart() {
+        close();
+        part++;
+        inPart = 0;
+        if (part >= net::MAX_SPLIT_PARTS) {
+            lastErr = EFBIG;
+            return false;
+        }
+        fd = ::open(net::splitPartName(base, part).c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd < 0) lastErr = errno;
+        return fd >= 0;
+    }
+
+    bool write(const char *data, size_t n) {
+        size_t at = 0;
+        while (at < n) {
+            if (inPart == net::SPLIT_PART_SIZE && !nextPart()) return false;
+            const size_t room = (size_t) std::min<uint64_t>(n - at, net::SPLIT_PART_SIZE - inPart);
+            const size_t step = std::min<size_t>(CHUNK, room);
+            ssize_t w = ::write(fd, data + at, step);
+            if (w <= 0) {
+                lastErr = errno;
+                return false;
+            }
+            at += (size_t) w;
+            inPart += (uint64_t) w;
+            totalWritten += (uint64_t) w;
+        }
+        return true;
+    }
+};
+
 struct SingleWrite {
-    int fd;
+    SplitWriter *out;
     uint64_t done, total;
     const std::function<void(uint64_t, uint64_t)> *progress;
     const std::function<bool()> *proceed;
@@ -437,16 +525,10 @@ struct SingleWrite {
     bool html = false;
 
     bool flush() {
-        size_t at = 0;
-        while (at < buf.size()) {
-            const size_t step = std::min<size_t>(CHUNK, buf.size() - at);
-            ssize_t w = ::write(fd, buf.data() + at, step);
-            if (w <= 0) {
-                bad = true;
-                err = errno;
-                return false;
-            }
-            at += (size_t) w;
+        if (!out->write(buf.data(), buf.size())) {
+            bad = true;
+            err = out->lastErr;
+            return false;
         }
         buf.clear();
         return true;
@@ -470,17 +552,19 @@ size_t toFileSingle(char *p, size_t, size_t n, void *self) {
 bool downloadSingle(const std::string &url, const std::string &partPath, uint64_t size,
                     const std::vector<std::string> &headers, const std::function<void(uint64_t, uint64_t)> &progress,
                     const std::function<bool()> &proceed) {
-    struct stat st {};
-    uint64_t resume = stat(partPath.c_str(), &st) == 0 ? (uint64_t) st.st_size : 0;
-    if (size && resume > size) resume = 0, remove(partPath.c_str());
+    uint64_t resume = net::splitSize(partPath);
+    if (size && resume > size) {
+        resume = 0;
+        net::removeSplit(partPath);
+    }
 
-    int fd = open(partPath.c_str(), O_WRONLY | O_CREAT | (resume ? 0 : O_TRUNC), 0666);
-    if (fd < 0) throw Error(std::string("The SD card could not be written (") + strerror(errno) + ").");
-    if (resume) lseek(fd, 0, SEEK_END);
+    SplitWriter writer{partPath};
+    if (!writer.openAt(resume))
+        throw Error(std::string("The SD card could not be written (") + strerror(writer.lastErr) + ").");
 
     CURL *c = curl_easy_init();
     if (!c) {
-        close(fd);
+        writer.close();
         throw Error("The network could not be started.");
     }
     applyCommon(c);
@@ -488,7 +572,7 @@ bool downloadSingle(const std::string &url, const std::string &partPath, uint64_
     if (hdrs) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs.get());
     curl_easy_setopt(c, CURLOPT_URL, url.c_str());
     if (resume) curl_easy_setopt(c, CURLOPT_RESUME_FROM_LARGE, (curl_off_t) resume);
-    SingleWrite s{fd, resume, size, &progress, &proceed, 0, {}, false, 0, false};
+    SingleWrite s{&writer, resume, size, &progress, &proceed, 0, {}, false, 0, false};
     s.buf.reserve(CHUNK + 64 * 1024);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &s);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +toFileSingle);
@@ -497,7 +581,7 @@ bool downloadSingle(const std::string &url, const std::string &partPath, uint64_
     long status = 0;
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
     bool html = looksLikeLoginPage(c);
-    close(fd);
+    writer.close();
     curl_easy_cleanup(c);
 
     if (status == 401 || status == 403 || html)
@@ -692,11 +776,10 @@ bool downloadParallelSequential(const std::string &url, const std::string &partP
                                 const std::vector<std::string> &headers,
                                 const std::function<void(uint64_t, uint64_t)> &progress,
                                 const std::function<bool()> &proceed) {
-    struct stat st {};
-    uint64_t resume = stat(partPath.c_str(), &st) == 0 ? (uint64_t) st.st_size : 0;
+    uint64_t resume = net::splitSize(partPath);
     if (resume > size) {
         resume = 0;
-        remove(partPath.c_str());
+        net::removeSplit(partPath);
     }
     if (resume == size) {
         remove((partPath + ".ranges").c_str());
@@ -704,9 +787,9 @@ bool downloadParallelSequential(const std::string &url, const std::string &partP
         return true;
     }
 
-    int fd = open(partPath.c_str(), O_WRONLY | O_CREAT | (resume ? 0 : O_TRUNC), 0666);
-    if (fd < 0) throw Error(std::string("The SD card could not be written (") + strerror(errno) + ").");
-    if (resume) lseek(fd, 0, SEEK_END);
+    SplitWriter writer{partPath};
+    if (!writer.openAt(resume))
+        throw Error(std::string("The SD card could not be written (") + strerror(writer.lastErr) + ").");
 
     WindowDownload wd;
     wd.url = url;
@@ -738,21 +821,15 @@ bool downloadParallelSequential(const std::string &url, const std::string &partP
             wd.nextWrite++;
             wd.cv.notify_all(); // free a window slot immediately for waiting workers
         }
-        size_t at = 0;
-        while (at < chunk.size()) {
-            const size_t step = std::min<size_t>(CHUNK, chunk.size() - at);
-            ssize_t w = ::write(fd, chunk.data() + at, step);
-            if (w <= 0) {
-                const int err = errno;
-                std::lock_guard guard(wd.lock);
-                if (!wd.error)
-                    wd.error = std::make_exception_ptr(
-                        Error(std::string("The SD card is full or cannot be written (") + strerror(err) + ")."));
-                wd.stop = true;
-                wd.cv.notify_all();
-                break;
-            }
-            at += (size_t) w;
+        if (!writer.write(chunk.data(), chunk.size())) {
+            const int err = writer.lastErr;
+            std::lock_guard guard(wd.lock);
+            if (!wd.error)
+                wd.error = std::make_exception_ptr(
+                    Error(std::string("The SD card is full or cannot be written (") + strerror(err) + ")."));
+            wd.stop = true;
+            wd.cv.notify_all();
+            break;
         }
     }
 
@@ -762,10 +839,10 @@ bool downloadParallelSequential(const std::string &url, const std::string &partP
         wd.cv.notify_all();
     }
     for (auto &t : pool) t.join();
-    close(fd);
+    writer.close();
 
     if (wd.rangeIgnored) {
-        remove(partPath.c_str());
+        net::removeSplit(partPath);
         return false;
     }
     if (wd.authNeeded) throw net::AuthError("This game needs you to sign in to Archive.org. Add your account in Settings.");
@@ -857,6 +934,25 @@ std::string post(const std::string &url, const std::vector<std::pair<std::string
     return std::move(r.reply);
 }
 
+std::string splitPartName(const std::string &path, int index) {
+    return index == 0 ? path : path + "." + std::to_string(index);
+}
+
+uint64_t splitSize(const std::string &path) {
+    uint64_t total = 0;
+    for (int i = 0; i < MAX_SPLIT_PARTS; i++) {
+        const std::string name = splitPartName(path, i);
+        struct stat st {};
+        if (stat(name.c_str(), &st) != 0) break;
+        total += (uint64_t) st.st_size;
+    }
+    return total;
+}
+
+void removeSplit(const std::string &path) {
+    for (int i = 0; i < MAX_SPLIT_PARTS; i++) remove(splitPartName(path, i).c_str());
+}
+
 void download(const std::string &url, const std::string &destPath, uint64_t size, const std::vector<std::string> &headers,
               const std::function<void(uint64_t, uint64_t)> &progress, const std::function<bool()> &proceed, int connections) {
 #ifdef __WIIU__
@@ -865,16 +961,23 @@ void download(const std::string &url, const std::string &destPath, uint64_t size
     const std::string partPath = destPath + ".part";
     bool done = false;
 #ifndef __WIIU__
-    if (size >= PARALLEL_MIN_SIZE && connections > 1)
+    if (size >= PARALLEL_MIN_SIZE && size <= SPLIT_PART_SIZE && connections > 1)
         done = downloadParallel(url, partPath, size, connections, headers, progress, proceed);
 #else
     if (size >= PARALLEL_MIN_SIZE && connections > 1)
         done = downloadParallelSequential(url, partPath, size, connections, headers, progress, proceed);
 #endif
     if (!done) downloadSingle(url, partPath, size, headers, progress, proceed);
-    if (rename(partPath.c_str(), destPath.c_str()) != 0) {
-        remove(destPath.c_str());
-        if (rename(partPath.c_str(), destPath.c_str()) != 0) throw Error("The downloaded file could not be saved.");
+    removeSplit(destPath);
+    for (int i = 0; i < MAX_SPLIT_PARTS; i++) {
+        const std::string src = splitPartName(partPath, i);
+        struct stat st {};
+        if (stat(src.c_str(), &st) != 0) break;
+        const std::string dst = splitPartName(destPath, i);
+        if (rename(src.c_str(), dst.c_str()) != 0) {
+            remove(dst.c_str());
+            if (rename(src.c_str(), dst.c_str()) != 0) throw Error("The downloaded file could not be saved.");
+        }
     }
 }
 

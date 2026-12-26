@@ -591,7 +591,7 @@ std::string keptImage(const Disc &d, const std::string &downloadsDir) {
 
 void removePartialDownload(const Disc &d, const std::string &downloadsDir) {
     const std::string part = zipPathFor(d, downloadsDir) + ".part";
-    remove(part.c_str());
+    net::removeSplit(part);
     remove((part + ".ranges").c_str());
 }
 
@@ -611,10 +611,10 @@ std::string fetchGame(const Disc &d, const Account &a, const std::string &downlo
         image = zip::extractDisc(
             zipPath, stem, [&](uint64_t done, uint64_t total) { progress("Extracting", done, total); }, proceed);
     } catch (...) {
-        remove(zipPath.c_str());
+        net::removeSplit(zipPath);
         throw;
     }
-    remove(zipPath.c_str());
+    net::removeSplit(zipPath);
     return image;
 }
 

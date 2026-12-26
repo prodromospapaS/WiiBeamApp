@@ -57,11 +57,10 @@ struct Game {
 struct LibraryState { // remembered between visits
     std::string search, genre, region, focusKey;
     bool favoritesOnly = false;
-    bool hideInstalled = false;
+    bool hideInstalled = true;
     bool hideDemos = true; // demos, trials and event previews are hidden until the user chooses to show them
     bool hideApps = true;  // non-game apps (streaming/media/utilities) are hidden until the user chooses to show them
     bool hideVC = false;   // Virtual Console titles shown by default; toggleable in Filter / Settings
-    bool hideOversized = false; // hide Wii games >= 4 GB that cannot fit as a single file on FAT32 SD
     std::set<std::string> favorites;
     std::set<std::string> installed;
 };

@@ -1,0 +1,23 @@
+# The same for a Wii U title. Run with PREVIEW_INSTALL_BLOCKED=1.
+until Wii
+wait 2000
+key R
+until Wii U
+wait 1000
+key A
+wait 2000
+key PLUS
+wait 1000
+key B
+until Wii U
+key R
+key R
+until Downloads
+wait 22000
+shot D0-blocked
+key Y
+wait 700
+shot D1-retry
+wait 4000
+shot D2-installed
+quit

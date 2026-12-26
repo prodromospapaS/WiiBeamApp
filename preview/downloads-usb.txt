@@ -1,0 +1,28 @@
+# Run with PREVIEW_USB_MISSING=1 PREVIEW_INSTALL_BLOCKED=1. The USB drive is missing at first, and the first install
+# cannot go on. Trying again installs the finished package without a new download.
+until Wii
+wait 2000
+key RIGHT
+key RIGHT
+key A
+wait 600
+key PLUS
+until USB drive not found
+wait 300
+shot C0-usb-missing
+key A
+wait 1500
+shot C1-added
+key B
+until Wii
+key L
+key L
+until Downloads
+wait 22000
+shot C2-blocked
+key Y
+wait 700
+shot C3-retry
+wait 4000
+shot C4-installed
+quit
