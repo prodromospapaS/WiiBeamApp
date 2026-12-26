@@ -506,7 +506,7 @@ std::vector<std::string> cachedScreenshots(const ui::Game &g, const std::functio
     auto check = [&]() { return (!proceed || proceed()) && online(); };
     ensureScreenshotIndex(check);
     const std::string key = safeScreenKey(g);
-    const std::string nonePath = SCREENS + "/" + key + ".none_v3";
+    const std::string nonePath = SCREENS + "/" + key + ".none_igdb";
     {
         std::lock_guard guard(screenCacheLock);
         std::vector<std::string> cached;

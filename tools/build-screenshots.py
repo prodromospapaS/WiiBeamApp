@@ -50,14 +50,27 @@ def norm(title: str) -> str:
 
 
 def get_token(client_id: str, client_secret: str) -> str:
-    params = urllib.parse.urlencode({
+    body = urllib.parse.urlencode({
         "client_id": client_id,
         "client_secret": client_secret,
         "grant_type": "client_credentials",
-    })
-    req = urllib.request.Request(f"{TWITCH_TOKEN_URL}?{params}", method="POST")
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        TWITCH_TOKEN_URL,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "User-Agent": "WiiBeamScreenshotIndexer/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", errors="replace")[:300]
+        raise RuntimeError(f"Twitch OAuth failed (HTTP {e.code}): {detail}") from None
     token = data.get("access_token")
     if not token:
         raise RuntimeError("Twitch OAuth response did not include access_token.")

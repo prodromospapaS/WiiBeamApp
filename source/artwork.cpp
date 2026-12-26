@@ -170,76 +170,6 @@ std::string stripParenTags(std::string s) {
     return s;
 }
 
-std::string libretroSanitize(const std::string &s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        if (c == '&' || c == '*' || c == '/' || c == ':' || c == '`' || c == '<' || c == '>' || c == '?' ||
-            c == '\\' || c == '|')
-            out += '_';
-        else
-            out += c;
-    }
-    return out;
-}
-
-std::string urlEncodePath(const std::string &s) {
-    static const char HEX[] = "0123456789ABCDEF";
-    std::string out;
-    out.reserve(s.size() + 16);
-    for (unsigned char c : s) {
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
-            c == '.' || c == '~' || c == '(' || c == ')' || c == ',')
-            out += (char) c;
-        else {
-            out += '%';
-            out += HEX[c >> 4];
-            out += HEX[c & 15];
-        }
-    }
-    return out;
-}
-
-std::vector<std::string> libretroRegions(const std::string &region) {
-    std::string low = region;
-    for (char &c : low) c = (char) tolower((unsigned char) c);
-    std::vector<std::string> out;
-    auto push = [&](const char *r) {
-        if (std::find(out.begin(), out.end(), r) == out.end()) out.push_back(r);
-    };
-    if (low.find("usa") != std::string::npos || low == "us" || low.find("america") != std::string::npos) push("USA");
-    else if (low.find("eur") != std::string::npos || low.find("pal") != std::string::npos) push("Europe");
-    else if (low.find("jpn") != std::string::npos || low.find("jap") != std::string::npos) push("Japan");
-    else if (low.find("kor") != std::string::npos) push("Korea");
-    push("USA");
-    push("Europe");
-    return out;
-}
-std::vector<std::string> libretroBaseNames(const std::string &title) {
-    std::string clean = stripParenTags(title);
-    // Replace ": " with " - " (No-Intro / Redump convention)
-    std::string dash = clean;
-    for (size_t p = 0; (p = dash.find(": ", p)) != std::string::npos; p += 3) dash.replace(p, 2, " - ");
-
-    std::vector<std::string> out;
-    auto push = [&](const std::string &raw) {
-        std::string s = libretroSanitize(raw);
-        if (!s.empty() && std::find(out.begin(), out.end(), s) == out.end()) out.push_back(std::move(s));
-    };
-    auto pushWithArticle = [&](const std::string &s) {
-        push(s);
-        // Libretro moves leading "The " / "A " before the " - " subtitle or to the end: "Legend of Zelda, The - ..."
-        if (s.rfind("The ", 0) == 0 && s.size() > 4) {
-            std::string rest = s.substr(4);
-            size_t sub = rest.find(" - ");
-            if (sub != std::string::npos) push(rest.substr(0, sub) + ", The" + rest.substr(sub));
-            else push(rest + ", The");
-        }
-    };
-    pushWithArticle(dash);
-    pushWithArticle(clean);
-    return out;
-}
 std::string normTitleKey(const std::string &title) {
     std::string clean = stripParenTags(title);
     std::string out;
@@ -381,56 +311,26 @@ bool hasScreenshotIndex() {
 
 std::vector<std::string> fetchScreenshots(const std::string &title, const std::string &region, bool isWiiU,
                                           const std::function<bool()> &proceed) {
-    // Tier 1: IGDB screenshot index (4-8 fast JPEGs per game across Wii and Wii U).
-    {
-        std::string base, ext;
-        std::vector<std::string> ids;
-        const std::string key = normTitleKey(title);
-        if (!key.empty()) {
-            std::lock_guard guard(screenIndexLock);
-            const auto &table = isWiiU ? screenIndexWiiU : screenIndexWii;
-            if (auto it = table.find(key); it != table.end()) {
-                base = screenIndexBase;
-                ext = screenIndexExt;
-                ids = it->second;
-            }
-        }
-        if (!ids.empty()) {
-            std::vector<std::string> found;
-            const size_t limit = std::min<size_t>(ids.size(), 6);
-            for (size_t i = 0; i < limit; i++) {
-                if (proceed && !proceed()) break;
-                std::string img = net::fetch(base + ids[i] + ext, proceed);
-                if (isValidImageBlob(img)) found.push_back(std::move(img));
-            }
-            if (!found.empty()) return found;
+    (void) region;
+    std::string base, ext;
+    std::vector<std::string> ids;
+    const std::string key = normTitleKey(title);
+    if (!key.empty()) {
+        std::lock_guard guard(screenIndexLock);
+        const auto &table = isWiiU ? screenIndexWiiU : screenIndexWii;
+        if (auto it = table.find(key); it != table.end()) {
+            base = screenIndexBase;
+            ext = screenIndexExt;
+            ids = it->second;
         }
     }
-
-    // Tier 2: Libretro thumbnails fallback (Named_Snaps + Named_Titles).
-    const auto bases = libretroBaseNames(title);
-    if (bases.empty()) return {};
-    const std::string repo = isWiiU ? "Nintendo_-_Wii_U" : "Nintendo_-_Wii";
-    const auto regions = libretroRegions(region);
+    if (ids.empty()) return {};
     std::vector<std::string> found;
-    for (const char *folder : {"Named_Snaps", "Named_Titles"}) {
+    const size_t limit = std::min<size_t>(ids.size(), 6);
+    for (size_t i = 0; i < limit; i++) {
         if (proceed && !proceed()) break;
-        bool matched = false;
-        for (const std::string &base : bases) {
-            if (matched || (proceed && !proceed())) break;
-            for (const std::string &reg : regions) {
-                if (proceed && !proceed()) break;
-                const std::string filename = base + " (" + reg + ").png";
-                const std::string url = "https://raw.githubusercontent.com/libretro-thumbnails/" + repo + "/master/" +
-                                        folder + "/" + urlEncodePath(filename);
-                std::string png = net::fetch(url, proceed);
-                if (png.rfind("\x89PNG", 0) == 0) {
-                    found.push_back(std::move(png));
-                    matched = true;
-                    break;
-                }
-            }
-        }
+        std::string img = net::fetch(base + ids[i] + ext, proceed);
+        if (isValidImageBlob(img)) found.push_back(std::move(img));
     }
     return found;
 }
