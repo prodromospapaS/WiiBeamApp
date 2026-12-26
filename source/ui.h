@@ -31,6 +31,7 @@ struct Choice {
     int percent = -1; // 0-100 shows a progress bar
     enum Tone { Normal, Good, Bad } tone = Normal;
     int toggle = -1; // -1 = none, 0 = Off switch, 1 = On switch
+    bool indent = false; // draws as an indented sub-item under the previous row
 };
 
 // The main pages share a tab bar. Other lists have none.

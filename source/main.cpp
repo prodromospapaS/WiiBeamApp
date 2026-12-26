@@ -2262,28 +2262,42 @@ void editLibrarySettings() {
         auto tick = [](bool on, const std::string &label, const std::string &detail) -> ui::Choice {
             return {label, detail, -1, on ? ui::Choice::Good : ui::Choice::Normal, on ? 1 : 0};
         };
-        const int pick =
-            ui::list("Library & filters",
-                     {tick(library.hideInstalled, "Hide installed games", "Applies to Wii and Wii U browse tabs."),
-                      tick(installedAnyRegion, "Count all regions as installed",
-                           "Hiding an installed game also hides its other regions."),
-                      {"Wii filters", wiiSummary.empty() ? "Showing all categories" : "Hiding: " + wiiSummary},
-                      {"Wii U filters",
-                       wiiuSummary.empty() ? "Showing all categories" : "Hiding: " + wiiuSummary}},
-                     at)
-                .index;
+        enum Action { HideInstalled, CountAllRegions, WiiFilters, WiiUFilters };
+        std::vector<ui::Choice> choices;
+        std::vector<Action> actions;
+        choices.push_back(tick(library.hideInstalled, "Hide installed games", "Applies to Wii and Wii U browse tabs."));
+        actions.push_back(HideInstalled);
+        if (library.hideInstalled) {
+            ui::Choice sub = tick(installedAnyRegion, "Count all regions as installed",
+                                  "Hiding an installed game also hides its other regions.");
+            sub.indent = true;
+            choices.push_back(std::move(sub));
+            actions.push_back(CountAllRegions);
+        }
+        choices.push_back({"Wii filters", wiiSummary.empty() ? "Showing all categories" : "Hiding: " + wiiSummary});
+        actions.push_back(WiiFilters);
+        choices.push_back({"Wii U filters",
+                           wiiuSummary.empty() ? "Showing all categories" : "Hiding: " + wiiuSummary});
+        actions.push_back(WiiUFilters);
+
+        const int pick = ui::list("Library & filters", choices, at).index;
         if (pick < 0) break;
         at = pick;
-        if (pick == 0) {
+        switch (actions[pick]) {
+        case HideInstalled:
             library.hideInstalled = !library.hideInstalled;
             trySaveSettings();
-        } else if (pick == 1) {
+            break;
+        case CountAllRegions:
             installedAnyRegion = !installedAnyRegion;
             trySaveSettings();
-        } else if (pick == 2) {
+            break;
+        case WiiFilters:
             editWiiFilters();
-        } else if (pick == 3) {
+            break;
+        case WiiUFilters:
             editWiiUFilters();
+            break;
         }
     }
 }

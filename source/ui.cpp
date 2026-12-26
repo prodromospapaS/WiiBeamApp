@@ -1061,6 +1061,16 @@ Result list(const std::string &title, const std::vector<Choice> &items, int star
         for (int i = 0; i < (int) items.size(); i++, y += row + gap) {
             const Choice &c = items[i];
             SDL_Rect r{60, y, W - 120, row};
+            if (c.indent) {
+                if (y <= H && y + row >= 0) {
+                    const int lineX = 60 + 20;
+                    const SDL_Color lineCol = {90, 102, 120, 255};
+                    fill({lineX, y - gap, 2, row / 2 + gap}, lineCol, 1);
+                    fill({lineX, y + row / 2 - 1, 16, 2}, lineCol, 1);
+                }
+                r.x += 44;
+                r.w -= 44;
+            }
             if (s.item(i, r, true)) out.index = i;
             if (y > H || y + row < 0) continue;
             bool on = s.focus == i;
@@ -2092,36 +2102,40 @@ static void drawDownloadRow(const SDL_Rect &rc, const DownloadRow &r) {
     middle(failed ? "Failed" : done ? "Installed" : "Waiting", rc.x + rc.w - 32, rc.y + rc.h / 2, NORMAL, tone, Right, 160);
 }
 
-// The GamePad's screen goes off and the TV goes black until a button or the touch screen is used. Downloads go on.
-static void sleepScreen() {
-    // If the system takes over the screen meanwhile, such as for the HOME Menu, it has to be visible.
-    const SDL_EventFilter wake = [](void *, SDL_Event *e) {
-        if (e->type == SDL_APP_WILLENTERBACKGROUND || e->type == SDL_APP_DIDENTERBACKGROUND) setGamepadScreen(true);
-        return 0;
-    };
-    SDL_AddEventWatch(wake, nullptr);
-    setGamepadScreen(false);
-    Screen s;
-    while (s.begin()) {
-        const bool used = in.pressed || in.tap; // only wakes the screen, and does nothing else
-        fill({0, 0, W, H}, {0, 0, 0, 255});
-        s.end();
-        if (used) break;
-    }
-    setGamepadScreen(true);
-    SDL_DelEventWatch(wake, nullptr);
-}
-
 Result downloads(const std::function<std::vector<DownloadRow>()> &provide,
                  const std::function<void(const DownloadsAction &)> &act) {
     struct BarOff {
         BarOff() { showBackgroundBar = false; }
         ~BarOff() { showBackgroundBar = true; }
     } barOff;
+    // If the system takes over the screen meanwhile, such as for the HOME Menu, the GamePad has to be visible.
+    struct GamepadGuard {
+        static int SDLCALL wake(void *, SDL_Event *e) {
+            if (e->type == SDL_APP_WILLENTERBACKGROUND || e->type == SDL_APP_DIDENTERBACKGROUND) setGamepadScreen(true);
+            return 0;
+        }
+        GamepadGuard() { SDL_AddEventWatch(wake, nullptr); }
+        ~GamepadGuard() {
+            setGamepadScreen(true);
+            SDL_DelEventWatch(wake, nullptr);
+        }
+    } gamepadGuard;
+    bool screenOff = false;
     Screen s;
     while (s.begin()) {
+        bool wokeThisFrame = false;
+        if (in.pressed || in.tap) {
+            // Wake the GamePad LCD whether we turned it off or CafeOS turned it off automatically.
+            if (screenOff || !isGamepadScreenOn()) {
+                screenOff = false;
+                wokeThisFrame = true;
+                setGamepadScreen(true);
+            }
+        }
+        const bool ignoreInput = screenOff || wokeThisFrame;
         Result out;
         out.tab = tabBar(s, QueueTab);
+        if (ignoreInput) out.tab = NoTab;
         const std::vector<DownloadRow> rows = provide();
         const int n = (int) rows.size();
         s.focus = std::clamp(s.focus, 0, std::max(0, n - 1));
@@ -2145,44 +2159,54 @@ Result downloads(const std::function<std::vector<DownloadRow>()> &provide,
         }
         s.endScroll();
 
-        std::vector<Hint> hints{{R, "L R", "Tabs"}};
-        if (job.shutdownFlag) { // the same setting as in Settings
-            if (s.pressed(PLUS)) {
-                *job.shutdownFlag = !*job.shutdownFlag;
-                if (job.onShutdownChange) job.onShutdownChange();
-            }
-            hints.push_back({PLUS, "+", *job.shutdownFlag ? "Turn off when done: On" : "Turn off when done: Off"});
-        }
-        if (busy) hints.push_back({X, "X", "Screen off"});
-        const bool sleep = busy && s.pressed(X);
+        bool sleep = false;
         bool wanted = false;
         DownloadsAction action;
         if (!n) {
             middle("Nothing is downloading", W / 2, 330, LARGE, TEXT, Center);
             middle("Press Download on any Wii or Wii U game. It installs while you keep browsing.", W / 2, 382, NORMAL, DIM,
                    Center, W - 120);
-        } else {
-            const DownloadRow &r = rows[s.focus];
-            action.id = r.id;
-            auto offer = [&](DownloadsAction::Kind kind, uint32_t key, const char *glyph, const char *label) {
-                hints.push_back({key, glyph, label});
-                if (s.pressed(key)) action.kind = kind, wanted = true;
-            };
-            if (r.state == DownloadRow::Active) {
-                if (!backgroundInstalling() && !bgJob.cancel) offer(DownloadsAction::Cancel, A, "A", "Cancel");
-            } else if (r.state == DownloadRow::Waiting) {
-                if (s.focus > 0 && rows[s.focus - 1].state == DownloadRow::Waiting)
-                    offer(DownloadsAction::MoveUp, Y, "Y", "Move up");
-                offer(DownloadsAction::Remove, A, "A", "Remove");
-            } else {
-                if (r.state == DownloadRow::Failed) offer(DownloadsAction::Retry, Y, "Y", "Try again");
-                // An installed game stays installed: only its line goes away.
-                offer(DownloadsAction::Remove, A, "A", r.state == DownloadRow::Done ? "Clear from list" : "Remove");
-            }
         }
-        s.hints(hints);
+        if (ignoreInput) {
+            // Keep the TV progress screen live and ignore buttons until a press or tap wakes the GamePad.
+            s.hints({});
+        } else {
+            std::vector<Hint> hints{{R, "L R", "Tabs"}};
+            if (job.shutdownFlag) { // the same setting as in Settings
+                if (s.pressed(PLUS)) {
+                    *job.shutdownFlag = !*job.shutdownFlag;
+                    if (job.onShutdownChange) job.onShutdownChange();
+                }
+                hints.push_back({PLUS, "+", *job.shutdownFlag ? "Turn off when done: On" : "Turn off when done: Off"});
+            }
+            if (busy) hints.push_back({X, "X", "GamePad off"});
+            sleep = busy && s.pressed(X);
+            if (n) {
+                const DownloadRow &r = rows[s.focus];
+                action.id = r.id;
+                auto offer = [&](DownloadsAction::Kind kind, uint32_t key, const char *glyph, const char *label) {
+                    hints.push_back({key, glyph, label});
+                    if (s.pressed(key)) action.kind = kind, wanted = true;
+                };
+                if (r.state == DownloadRow::Active) {
+                    if (!backgroundInstalling() && !bgJob.cancel) offer(DownloadsAction::Cancel, A, "A", "Cancel");
+                } else if (r.state == DownloadRow::Waiting) {
+                    if (s.focus > 0 && rows[s.focus - 1].state == DownloadRow::Waiting)
+                        offer(DownloadsAction::MoveUp, Y, "Y", "Move up");
+                    offer(DownloadsAction::Remove, A, "A", "Remove");
+                } else {
+                    if (r.state == DownloadRow::Failed) offer(DownloadsAction::Retry, Y, "Y", "Try again");
+                    // An installed game stays installed: only its line goes away.
+                    offer(DownloadsAction::Remove, A, "A", r.state == DownloadRow::Done ? "Clear from list" : "Remove");
+                }
+            }
+            s.hints(hints);
+        }
         s.end();
-        if (sleep) sleepScreen();
+        if (sleep) {
+            screenOff = true;
+            setGamepadScreen(false);
+        }
         if (wanted) {
             act(action);
             if (action.kind == DownloadsAction::MoveUp) s.focus--;
