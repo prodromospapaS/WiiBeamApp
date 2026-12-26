@@ -34,7 +34,7 @@
 namespace {
 const std::string APP_VERSION = "0.7.3";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
-const std::string COVERS = HOME + "/covers", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
+const std::string COVERS = HOME + "/covers", SCREENS = HOME + "/screens", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
 const std::string CATALOG_CACHE = HOME + "/archive_catalog.txt";
 const std::string NUS_LIST = HOME + "/nus.txt";          // the user's own Wii U titles (and title keys)
@@ -457,6 +457,84 @@ std::string readLocalCover(const std::string &id) {
         if (!cached.empty()) return cached;
     }
     return "";
+}
+
+std::string safeScreenKey(const ui::Game &g) {
+    std::string raw = !g.id.empty() ? g.id : g.title;
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char c : raw) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')
+            out += (char) c;
+        else
+            out += '_';
+    }
+    if (out.size() > 64) out.resize(64);
+    return out.empty() ? "game" : out;
+}
+
+std::mutex screenCacheLock;
+bool screenIndexAttempted = false;
+const char *const SCREEN_INDEX_URL =
+    "https://raw.githubusercontent.com/prodromospapaS/WiiBeamApp/main/content/screenshots.json";
+const std::string SCREEN_INDEX_BUNDLED = "/vol/content/screenshots.json";
+
+void ensureScreenshotIndex(const std::function<bool()> &proceed) {
+    {
+        std::lock_guard guard(screenCacheLock);
+        if (screenIndexAttempted) return;
+        screenIndexAttempted = true;
+    }
+    // 1. Cached index on SD card.
+    const std::string sdPath = SCREENS + "/index.json";
+    std::string raw = readText(sdPath);
+    if (!raw.empty() && artwork::loadScreenshotIndex(raw)) return;
+    // 2. Bundled index inside the .wuhb (if present).
+    raw = readText(SCREEN_INDEX_BUNDLED);
+    if (!raw.empty() && artwork::loadScreenshotIndex(raw)) return;
+    // 3. Online fetch from GitHub (no API key needed on console).
+    if (proceed && !proceed()) return;
+    raw = net::fetch(SCREEN_INDEX_URL, proceed);
+    if (!raw.empty() && artwork::loadScreenshotIndex(raw)) {
+        std::lock_guard guard(screenCacheLock);
+        mkdir(SCREENS.c_str(), 0777);
+        writeText(sdPath, raw);
+    }
+}
+
+std::vector<std::string> cachedScreenshots(const ui::Game &g, const std::function<bool()> &proceed) {
+    auto check = [&]() { return (!proceed || proceed()) && online(); };
+    ensureScreenshotIndex(check);
+    const std::string key = safeScreenKey(g);
+    const std::string nonePath = SCREENS + "/" + key + ".none_v3";
+    {
+        std::lock_guard guard(screenCacheLock);
+        std::vector<std::string> cached;
+        for (int i = 0; i < 10; i++) {
+            std::string s = readText(SCREENS + "/" + key + "_" + std::to_string(i) + ".img");
+            if (s.empty()) s = readText(SCREENS + "/" + key + "_" + std::to_string(i) + ".png");
+            if (s.empty()) break;
+            cached.push_back(std::move(s));
+        }
+        if (!cached.empty()) return cached;
+        if (!readText(nonePath).empty()) return {};
+    }
+    if (!check()) return {};
+    const bool isWiiU = g.cover.rfind("wiiu-", 0) == 0 || g.cover.rfind("idbe-", 0) == 0 ||
+                        (g.id.size() == 16 && g.id.rfind("000500", 0) == 0);
+    std::vector<std::string> fetched = artwork::fetchScreenshots(g.title, g.region, isWiiU, check);
+    if (!check()) return {};
+    {
+        std::lock_guard guard(screenCacheLock);
+        mkdir(SCREENS.c_str(), 0777);
+        if (fetched.empty()) {
+            writeText(nonePath, "1");
+        } else {
+            for (size_t i = 0; i < fetched.size(); i++)
+                writeText(SCREENS + "/" + key + "_" + std::to_string(i) + ".img", fetched[i]);
+        }
+    }
+    return fetched;
 }
 
 std::string cachedCover(const std::string &id) {
@@ -2506,6 +2584,7 @@ int main() {
     loadQueue();
     checkLastQuit();
     ui::setCoverSource(cachedCover);
+    ui::setScreenshotSource(cachedScreenshots);
     ui::setShutdownToggle(&shutdownWhenDone, trySaveSettings);
     {
         // Trim stale covers at most once a day so startup stays fast as the cache grows.

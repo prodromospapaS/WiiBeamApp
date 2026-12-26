@@ -11,8 +11,10 @@
 #include <exception>
 #include <list>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
+#include <thread>
 #ifdef __WIIU__
 #include <coreinit/cache.h>
 #include <coreinit/memdefaultheap.h>
@@ -242,6 +244,7 @@ bool coversAbandoned = false; // a thread was still busy when the app quit
 std::atomic<bool> coverStop{false};
 std::atomic<bool> coverPaused{false};
 std::function<std::string(const std::string &)> coverSource;
+std::function<std::vector<std::string>(const ui::Game &, const std::function<bool()> &)> screenshotSource;
 
 SDL_Surface *decodeCoverSurface(const std::string &data) {
     if (data.size() < 18) return nullptr;
@@ -929,6 +932,13 @@ void setCoverSource(std::function<std::string(const std::string &)> source) {
     SDL_UnlockMutex(coverLock);
 }
 
+void setScreenshotSource(
+    std::function<std::vector<std::string>(const Game &, const std::function<bool()> &)> source) {
+    SDL_LockMutex(coverLock);
+    screenshotSource = std::move(source);
+    SDL_UnlockMutex(coverLock);
+}
+
 void preloadCover(const std::string &id, const std::string &data) {
     if (id.empty() || !coverLock) return;
     SDL_LockMutex(coverLock);
@@ -1445,7 +1455,151 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
 
     double synScroll = 0;
 
+    // On-demand gameplay screenshots fetched in the background so opening a game page is instant.
+    struct ShotState {
+        std::atomic<bool> stop{false};
+        SDL_mutex *lock = SDL_CreateMutex();
+        std::vector<SDL_Surface *> pending;
+        ~ShotState() {
+            for (SDL_Surface *sf : pending) SDL_FreeSurface(sf);
+            if (lock) SDL_DestroyMutex(lock);
+        }
+    };
+    struct Slide {
+        SDL_Texture *tex = nullptr;
+        int w = 0, h = 0;
+    };
+    std::vector<Slide> slides;
+    struct SlideGuard {
+        std::vector<Slide> &slides;
+        std::shared_ptr<ShotState> st;
+        ~SlideGuard() {
+            st->stop = true;
+            for (auto &sl : slides)
+                if (sl.tex) SDL_DestroyTexture(sl.tex);
+        }
+    };
+    auto shotState = std::make_shared<ShotState>();
+    SlideGuard slideGuard{slides, shotState};
+    {
+        SDL_LockMutex(coverLock);
+        auto src = screenshotSource;
+        SDL_UnlockMutex(coverLock);
+        if (src) {
+            Game gameCopy = game;
+            std::thread([shotState, gameCopy, src]() {
+                auto proceed = [&]() { return !shotState->stop.load() && alive; };
+                std::vector<std::string> blobs;
+                try {
+                    blobs = src(gameCopy, proceed);
+                } catch (...) {
+                    return;
+                }
+                for (const std::string &blob : blobs) {
+                    if (!proceed()) break;
+                    SDL_Surface *sf = decodeCoverSurface(blob);
+                    if (!sf) continue;
+                    SDL_LockMutex(shotState->lock);
+                    shotState->pending.push_back(sf);
+                    SDL_UnlockMutex(shotState->lock);
+                }
+            }).detach();
+        }
+    }
+    int curSlide = 0, prevSlide = -1;
+    Uint32 slideChangeAt = SDL_GetTicks();
+    Uint32 lastAutoAt = SDL_GetTicks();
+    bool lightbox = false;
+    bool mediaTab = false;
+
+    auto drawSlideFit = [](const Slide &sl, SDL_Rect box, Uint8 alpha) {
+        if (!sl.tex || sl.w <= 0 || sl.h <= 0 || box.w <= 0 || box.h <= 0) return;
+        const double sx = (double) box.w / sl.w;
+        const double sy = (double) box.h / sl.h;
+        const double sc = std::min(sx, sy);
+        const int dw = std::max(1, (int) std::lround(sl.w * sc));
+        const int dh = std::max(1, (int) std::lround(sl.h * sc));
+        SDL_Rect dst{box.x + (box.w - dw) / 2, box.y + (box.h - dh) / 2, dw, dh};
+        SDL_SetTextureBlendMode(sl.tex, alpha < 255 ? SDL_BLENDMODE_BLEND : SDL_BLENDMODE_NONE);
+        SDL_SetTextureAlphaMod(sl.tex, alpha);
+        SDL_RenderCopy(renderer, sl.tex, nullptr, &dst);
+        SDL_SetTextureAlphaMod(sl.tex, 255);
+    };
+
+    auto stepSlide = [&](int delta) {
+        if (slides.size() < 2) return;
+        prevSlide = curSlide;
+        curSlide = (curSlide + delta + (int) slides.size()) % (int) slides.size();
+        slideChangeAt = lastAutoAt = SDL_GetTicks();
+    };
+
+    auto drawCarousel = [&](SDL_Rect box, bool drawDots) {
+        if (slides.empty()) return;
+        const Uint32 now = SDL_GetTicks();
+        const float u = std::clamp((now - slideChangeAt) / 320.0f, 0.0f, 1.0f);
+        const float eased = 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u);
+        if (prevSlide >= 0 && prevSlide < (int) slides.size() && prevSlide != curSlide && u < 1.0f) {
+            drawSlideFit(slides[prevSlide], box, 255);
+            drawSlideFit(slides[curSlide], box, (Uint8) std::lround(eased * 255.0f));
+        } else {
+            prevSlide = -1;
+            drawSlideFit(slides[curSlide], box, 255);
+        }
+        if (drawDots && slides.size() > 1) {
+            const int count = (int) slides.size();
+            const int dotR = 4, dotGap = 14;
+            const int totalW = (count - 1) * dotGap + dotR * 2;
+            const int dx0 = box.x + (box.w - totalW) / 2;
+            const int dy = box.y + box.h - 14;
+            fill({dx0 - 10, dy - 6, totalW + 20, dotR * 2 + 12}, {16, 20, 28, 255}, 10);
+            for (int i = 0; i < count; i++) {
+                const bool on = i == curSlide;
+                fill({dx0 + i * dotGap, dy, dotR * 2, dotR * 2}, on ? ACCENT : DIM, dotR);
+            }
+        }
+    };
+
     while (s.begin()) {
+        // Upload any newly decoded screenshot surfaces to GPU textures on the main thread.
+        {
+            std::vector<SDL_Surface *> ready;
+            SDL_LockMutex(shotState->lock);
+            ready.swap(shotState->pending);
+            SDL_UnlockMutex(shotState->lock);
+            for (SDL_Surface *sf : ready) {
+                SDL_Texture *tx = SDL_CreateTextureFromSurface(renderer, sf);
+                if (tx) {
+                    slides.push_back({tx, sf->w, sf->h});
+                    if (slides.size() == 1) slideChangeAt = lastAutoAt = SDL_GetTicks();
+                }
+                SDL_FreeSurface(sf);
+            }
+        }
+        if (!lightbox && !slides.empty() && slides.size() >= 2 && SDL_GetTicks() - lastAutoAt >= 5500) {
+            stepSlide(1);
+        }
+
+        if (lightbox && !slides.empty()) {
+            fill({0, 0, W, H}, {8, 10, 14, 255});
+            SDL_Rect fullBox{48, 56, W - 96, H - 148};
+            fill(grow(fullBox, 2), RAISED, 14);
+            fill(fullBox, {12, 15, 22, 255}, 12);
+            drawCarousel(fullBox, true);
+            const std::string counter = std::to_string(curSlide + 1) + " / " + std::to_string(slides.size());
+            int cw = 0;
+            drawPill((W - (textWidth(counter, SMALL) + 22)) / 2, 16, counter, RAISED, TEXT, cw);
+            std::vector<Hint> lhints;
+            if (slides.size() > 1) lhints.push_back({R, "L R", "Prev / Next"});
+            lhints.push_back({B, "B", "Close"});
+            s.hints(lhints);
+            if (s.pressed(L) || s.pressed(LEFT)) stepSlide(-1);
+            if (s.pressed(R) || s.pressed(RIGHT)) stepSlide(1);
+            if (in.tap && slides.size() > 1) stepSlide(in.x >= W / 2 ? 1 : -1);
+            if (s.pressed(B) || s.pressed(Y)) lightbox = false;
+            s.end();
+            continue;
+        }
+
         const DownloadState state = download ? download() : DownloadState::None;
         const bool inQueue = state == DownloadState::Waiting || state == DownloadState::Downloading;
         const bool canPress = inQueue || state == DownloadState::None;
@@ -1491,7 +1645,38 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         SDL_Rect mainCard{404, 112, 832, 524};
         fill(mainCard, PANEL, 20);
 
-        text("Details", mainCard.x + 30, mainCard.y + 20, LARGE);
+        // Header tabs: Details (always full-width description) | Photos (only shown when screenshots are available)
+        bool tabDetailsHit = false, tabPhotosHit = false;
+        if (!slides.empty()) {
+            const int tx = mainCard.x + 26, ty = mainCard.y + 12, th = 44;
+            const std::string detLbl = "Details";
+            const std::string phoLbl = "Photos (" + std::to_string(slides.size()) + ")";
+            const int detW = textWidth(detLbl, NORMAL) + 32;
+            const int phoW = textWidth(phoLbl, NORMAL) + 32;
+            SDL_Rect detRect{tx, ty, detW, th};
+            SDL_Rect phoRect{tx + detW + 10, ty, phoW, th};
+            tabDetailsHit = s.item(94, detRect);
+            tabPhotosHit = s.item(95, phoRect);
+            if (!mediaTab) {
+                fill(detRect, RAISED, 10);
+                fill({detRect.x + 12, detRect.y + detRect.h - 4, detRect.w - 24, 3}, ACCENT, 2);
+            } else if (s.focus == 94) {
+                fill(grow(detRect, 2), ACCENT, 12);
+                fill(detRect, BAR, 10);
+            }
+            if (mediaTab) {
+                fill(phoRect, RAISED, 10);
+                fill({phoRect.x + 12, phoRect.y + phoRect.h - 4, phoRect.w - 24, 3}, ACCENT, 2);
+            } else if (s.focus == 95) {
+                fill(grow(phoRect, 2), ACCENT, 12);
+                fill(phoRect, BAR, 10);
+            }
+            middle(detLbl, detRect.x + detRect.w / 2, detRect.y + detRect.h / 2, NORMAL, !mediaTab ? TEXT : DIM, Center);
+            middle(phoLbl, phoRect.x + phoRect.w / 2, phoRect.y + phoRect.h / 2, NORMAL, mediaTab ? TEXT : DIM, Center);
+        } else {
+            mediaTab = false;
+            text("Details", mainCard.x + 30, mainCard.y + 20, LARGE);
+        }
         // Star favorite button in the top-right corner of the Details header (tappable or X).
         SDL_Rect starBtn{mainCard.x + mainCard.w - 78, mainCard.y + 12, 48, 48};
         bool favHit = s.item(99, starBtn) || s.pressed(X);
@@ -1555,33 +1740,47 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         const int bottomControlsH = 74 + selCount * (selRowH + selGap) + (selCount ? 18 : 8);
         const int synBottom = mainCard.y + mainCard.h - bottomControlsH;
 
-        // Scrollable synopsis region with subtle vertical scrollbar
-        SDL_Rect synArea{mainCard.x + 30, iy, mainCard.w - 76, std::max(40, synBottom - iy)};
-        std::string synToShow = !cleanSyn.empty() ? cleanSyn
-                              : (metaLine.empty() ? "Converts on this console and installs to your Wii U Menu." : "");
-        if (!synToShow.empty()) {
-            const Label &synLbl = label(synToShow, SMALL, DIM, synArea.w, true);
-            int maxScroll = std::max(0, synLbl.h - synArea.h);
-            SDL_Point startPt{in.startX, in.startY};
-            if (maxScroll > 0 && in.dy && SDL_PointInRect(&startPt, &synArea)) {
-                synScroll -= in.dy;
+        // Middle region: full-width scrollable synopsis on Details, or full-width 16:9 gallery on Photos
+        const int midH = std::max(40, synBottom - iy);
+        bool mediaHit = false;
+        if (mediaTab && !slides.empty()) {
+            SDL_Rect mediaRect{mainCard.x + 30, iy, mainCard.w - 60, midH};
+            mediaHit = s.item(98, mediaRect);
+            if (s.focus == 98) fill(grow(mediaRect, 3), ACCENT, 14);
+            fill(mediaRect, {12, 15, 22, 255}, 12);
+            drawCarousel(mediaRect, true);
+            if (slides.size() > 1) {
+                if (s.pressed(L) || s.pressed(LEFT)) stepSlide(-1);
+                if (s.pressed(R) || s.pressed(RIGHT)) stepSlide(1);
             }
-            if (maxScroll > 0) {
-                if (s.pressed(ZL)) synScroll -= 80;
-                if (s.pressed(ZR)) synScroll += 80;
-            }
-            synScroll = std::clamp(synScroll, 0.0, (double) maxScroll);
+        } else {
+            SDL_Rect synArea{mainCard.x + 30, iy, mainCard.w - 76, midH};
+            std::string synToShow = !cleanSyn.empty() ? cleanSyn
+                                  : (metaLine.empty() ? "Converts on this console and installs to your Wii U Menu." : "");
+            if (!synToShow.empty()) {
+                const Label &synLbl = label(synToShow, SMALL, DIM, synArea.w, true);
+                int maxScroll = std::max(0, synLbl.h - synArea.h);
+                SDL_Point startPt{in.startX, in.startY};
+                if (maxScroll > 0 && in.dy && SDL_PointInRect(&startPt, &synArea)) {
+                    synScroll -= in.dy;
+                }
+                if (maxScroll > 0) {
+                    if (s.pressed(ZL)) synScroll -= 80;
+                    if (s.pressed(ZR)) synScroll += 80;
+                }
+                synScroll = std::clamp(synScroll, 0.0, (double) maxScroll);
 
-            SDL_RenderSetClipRect(renderer, &synArea);
-            text(synToShow, synArea.x, synArea.y - (int) synScroll, SMALL, DIM, Left, synArea.w, true);
-            SDL_RenderSetClipRect(renderer, nullptr);
+                SDL_RenderSetClipRect(renderer, &synArea);
+                text(synToShow, synArea.x, synArea.y - (int) synScroll, SMALL, DIM, Left, synArea.w, true);
+                SDL_RenderSetClipRect(renderer, nullptr);
 
-            if (maxScroll > 0) {
-                int trackX = mainCard.x + mainCard.w - 34;
-                fill({trackX, synArea.y, 6, synArea.h}, BAR, 3);
-                int thumbH = std::max(28, synArea.h * synArea.h / synLbl.h);
-                int thumbY = synArea.y + (int) ((synArea.h - thumbH) * (synScroll / maxScroll));
-                fill({trackX, thumbY, 6, thumbH}, ACCENT, 3);
+                if (maxScroll > 0) {
+                    int trackX = mainCard.x + mainCard.w - 34;
+                    fill({trackX, synArea.y, 6, synArea.h}, BAR, 3);
+                    int thumbH = std::max(28, synArea.h * synArea.h / synLbl.h);
+                    int thumbY = synArea.y + (int) ((synArea.h - thumbH) * (synScroll / maxScroll));
+                    fill({trackX, thumbY, 6, thumbH}, ACCENT, 3);
+                }
             }
         }
 
@@ -1641,11 +1840,19 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
                                         : state == DownloadState::Waiting     ? "Remove"
                                         : state == DownloadState::Downloading ? "Cancel"
                                                                               : "Download"});
+        if (!slides.empty()) {
+            hints.push_back({Y, "Y", mediaTab ? "Details" : "Photos"});
+            if (mediaTab && slides.size() > 1) hints.push_back({R, "L R", "Prev / Next"});
+        }
         hints.push_back({X, "X", isFavorite ? "Unfavorite" : "Favorite"});
         hints.push_back({A, "A", "Select"});
         hints.push_back({B, "B", "Back"});
         s.hints(hints);
 
+        if (tabDetailsHit) mediaTab = false;
+        if (tabPhotosHit) mediaTab = true;
+        if (!slides.empty() && s.pressed(Y)) mediaTab = !mediaTab;
+        if (!slides.empty() && mediaTab && mediaHit) lightbox = true;
         bool back = s.pressed(B);
         s.end();
         if (variantHit) return {-1, false, false, true, false};

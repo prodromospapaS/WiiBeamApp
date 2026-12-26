@@ -9,7 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
+#include <mutex>
 
 namespace {
 struct FreeSurface {
@@ -152,9 +154,287 @@ std::string fetchCoverFrom(const std::string &console, const std::string &folder
     }
     return "";
 }
+
+std::string stripParenTags(std::string s) {
+    while (!s.empty()) {
+        while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.pop_back();
+        if (s.size() >= 2 && s.back() == ')') {
+            size_t open = s.rfind('(');
+            if (open != std::string::npos && open > 0) {
+                s.erase(open);
+                continue;
+            }
+        }
+        break;
+    }
+    return s;
+}
+
+std::string libretroSanitize(const std::string &s) {
+    std::string out;
+    out.reserve(s.size());
+    for (char c : s) {
+        if (c == '&' || c == '*' || c == '/' || c == ':' || c == '`' || c == '<' || c == '>' || c == '?' ||
+            c == '\\' || c == '|')
+            out += '_';
+        else
+            out += c;
+    }
+    return out;
+}
+
+std::string urlEncodePath(const std::string &s) {
+    static const char HEX[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(s.size() + 16);
+    for (unsigned char c : s) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+            c == '.' || c == '~' || c == '(' || c == ')' || c == ',')
+            out += (char) c;
+        else {
+            out += '%';
+            out += HEX[c >> 4];
+            out += HEX[c & 15];
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> libretroRegions(const std::string &region) {
+    std::string low = region;
+    for (char &c : low) c = (char) tolower((unsigned char) c);
+    std::vector<std::string> out;
+    auto push = [&](const char *r) {
+        if (std::find(out.begin(), out.end(), r) == out.end()) out.push_back(r);
+    };
+    if (low.find("usa") != std::string::npos || low == "us" || low.find("america") != std::string::npos) push("USA");
+    else if (low.find("eur") != std::string::npos || low.find("pal") != std::string::npos) push("Europe");
+    else if (low.find("jpn") != std::string::npos || low.find("jap") != std::string::npos) push("Japan");
+    else if (low.find("kor") != std::string::npos) push("Korea");
+    push("USA");
+    push("Europe");
+    return out;
+}
+std::vector<std::string> libretroBaseNames(const std::string &title) {
+    std::string clean = stripParenTags(title);
+    // Replace ": " with " - " (No-Intro / Redump convention)
+    std::string dash = clean;
+    for (size_t p = 0; (p = dash.find(": ", p)) != std::string::npos; p += 3) dash.replace(p, 2, " - ");
+
+    std::vector<std::string> out;
+    auto push = [&](const std::string &raw) {
+        std::string s = libretroSanitize(raw);
+        if (!s.empty() && std::find(out.begin(), out.end(), s) == out.end()) out.push_back(std::move(s));
+    };
+    auto pushWithArticle = [&](const std::string &s) {
+        push(s);
+        // Libretro moves leading "The " / "A " before the " - " subtitle or to the end: "Legend of Zelda, The - ..."
+        if (s.rfind("The ", 0) == 0 && s.size() > 4) {
+            std::string rest = s.substr(4);
+            size_t sub = rest.find(" - ");
+            if (sub != std::string::npos) push(rest.substr(0, sub) + ", The" + rest.substr(sub));
+            else push(rest + ", The");
+        }
+    };
+    pushWithArticle(dash);
+    pushWithArticle(clean);
+    return out;
+}
+std::string normTitleKey(const std::string &title) {
+    std::string clean = stripParenTags(title);
+    std::string out;
+    out.reserve(clean.size());
+    for (unsigned char c : clean) {
+        if ((c >= 'A' && c <= 'Z')) out += (char) (c + ('a' - 'A'));
+        else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out += (char) c;
+    }
+    return out;
+}
+
+bool isValidImageBlob(const std::string &data) {
+    return data.rfind("\x89PNG", 0) == 0 || (data.size() >= 3 && (unsigned char) data[0] == 0xFF &&
+                                             (unsigned char) data[1] == 0xD8 && (unsigned char) data[2] == 0xFF);
+}
+
+// Compact in-memory IGDB screenshot index (zero-DOM parsed for minimal RAM on Wii U).
+std::mutex screenIndexLock;
+std::string screenIndexBase = "https://images.igdb.com/igdb/image/upload/t_screenshot_med/";
+std::string screenIndexExt = ".jpg";
+std::map<std::string, std::vector<std::string>> screenIndexWii;
+std::map<std::string, std::vector<std::string>> screenIndexWiiU;
+
+bool readJsonString(const char *&p, const char *end, std::string &out) {
+    out.clear();
+    if (p >= end || *p != '"') return false;
+    p++;
+    while (p < end) {
+        char c = *p++;
+        if (c == '"') return true;
+        if (c == '\\' && p < end) {
+            char e = *p++;
+            if (e == '"' || e == '\\' || e == '/') out += e;
+            else if (e == 'n') out += '\n';
+            else if (e == 'r') out += '\r';
+            else if (e == 't') out += '\t';
+            else out += e;
+        } else {
+            out += c;
+        }
+    }
+    return false;
+}
+
+void skipWs(const char *&p, const char *end) {
+    while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
+}
+
+void parsePlatformMap(const char *&p, const char *end, std::map<std::string, std::vector<std::string>> &dest) {
+    skipWs(p, end);
+    if (p >= end || *p != '{') return;
+    p++;
+    std::string key, id;
+    while (p < end) {
+        skipWs(p, end);
+        if (p >= end) break;
+        if (*p == '}') {
+            p++;
+            break;
+        }
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        if (!readJsonString(p, end, key)) break;
+        skipWs(p, end);
+        if (p >= end || *p != ':') break;
+        p++;
+        skipWs(p, end);
+        if (p >= end || *p != '[') break;
+        p++;
+        std::vector<std::string> ids;
+        while (p < end) {
+            skipWs(p, end);
+            if (p >= end) break;
+            if (*p == ']') {
+                p++;
+                break;
+            }
+            if (*p == ',') {
+                p++;
+                continue;
+            }
+            if (!readJsonString(p, end, id)) break;
+            if (!id.empty()) ids.push_back(std::move(id));
+        }
+        if (!key.empty() && !ids.empty()) dest[std::move(key)] = std::move(ids);
+    }
+}
 } // namespace
 
 namespace artwork {
+bool loadScreenshotIndex(const std::string &jsonText) {
+    if (jsonText.size() < 2) return false;
+    const char *p = jsonText.data();
+    const char *end = p + jsonText.size();
+    skipWs(p, end);
+    if (p >= end || *p != '{') return false;
+    p++;
+    std::string base = "https://images.igdb.com/igdb/image/upload/t_screenshot_med/";
+    std::string ext = ".jpg";
+    std::map<std::string, std::vector<std::string>> wii, wiiu;
+    std::string k;
+    while (p < end) {
+        skipWs(p, end);
+        if (p >= end) break;
+        if (*p == '}') {
+            p++;
+            break;
+        }
+        if (*p == ',') {
+            p++;
+            continue;
+        }
+        if (!readJsonString(p, end, k)) break;
+        skipWs(p, end);
+        if (p >= end || *p != ':') break;
+        p++;
+        skipWs(p, end);
+        if (k == "base") readJsonString(p, end, base);
+        else if (k == "ext") readJsonString(p, end, ext);
+        else if (k == "wii") parsePlatformMap(p, end, wii);
+        else if (k == "wiiu") parsePlatformMap(p, end, wiiu);
+        else break;
+    }
+    if (wii.empty() && wiiu.empty()) return false;
+    std::lock_guard guard(screenIndexLock);
+    screenIndexBase = std::move(base);
+    screenIndexExt = std::move(ext);
+    screenIndexWii = std::move(wii);
+    screenIndexWiiU = std::move(wiiu);
+    return true;
+}
+
+bool hasScreenshotIndex() {
+    std::lock_guard guard(screenIndexLock);
+    return !screenIndexWii.empty() || !screenIndexWiiU.empty();
+}
+
+std::vector<std::string> fetchScreenshots(const std::string &title, const std::string &region, bool isWiiU,
+                                          const std::function<bool()> &proceed) {
+    // Tier 1: IGDB screenshot index (4-8 fast JPEGs per game across Wii and Wii U).
+    {
+        std::string base, ext;
+        std::vector<std::string> ids;
+        const std::string key = normTitleKey(title);
+        if (!key.empty()) {
+            std::lock_guard guard(screenIndexLock);
+            const auto &table = isWiiU ? screenIndexWiiU : screenIndexWii;
+            if (auto it = table.find(key); it != table.end()) {
+                base = screenIndexBase;
+                ext = screenIndexExt;
+                ids = it->second;
+            }
+        }
+        if (!ids.empty()) {
+            std::vector<std::string> found;
+            const size_t limit = std::min<size_t>(ids.size(), 6);
+            for (size_t i = 0; i < limit; i++) {
+                if (proceed && !proceed()) break;
+                std::string img = net::fetch(base + ids[i] + ext, proceed);
+                if (isValidImageBlob(img)) found.push_back(std::move(img));
+            }
+            if (!found.empty()) return found;
+        }
+    }
+
+    // Tier 2: Libretro thumbnails fallback (Named_Snaps + Named_Titles).
+    const auto bases = libretroBaseNames(title);
+    if (bases.empty()) return {};
+    const std::string repo = isWiiU ? "Nintendo_-_Wii_U" : "Nintendo_-_Wii";
+    const auto regions = libretroRegions(region);
+    std::vector<std::string> found;
+    for (const char *folder : {"Named_Snaps", "Named_Titles"}) {
+        if (proceed && !proceed()) break;
+        bool matched = false;
+        for (const std::string &base : bases) {
+            if (matched || (proceed && !proceed())) break;
+            for (const std::string &reg : regions) {
+                if (proceed && !proceed()) break;
+                const std::string filename = base + " (" + reg + ").png";
+                const std::string url = "https://raw.githubusercontent.com/libretro-thumbnails/" + repo + "/master/" +
+                                        folder + "/" + urlEncodePath(filename);
+                std::string png = net::fetch(url, proceed);
+                if (png.rfind("\x89PNG", 0) == 0) {
+                    found.push_back(std::move(png));
+                    matched = true;
+                    break;
+                }
+            }
+        }
+    }
+    return found;
+}
+
 std::string fetchCover(const std::string &id, const std::function<bool()> &proceed) {
     return fetchCoverFrom("wii", "cover", id, proceed);
 }

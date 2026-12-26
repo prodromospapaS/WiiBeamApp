@@ -14,6 +14,13 @@ std::string fetchCover(const std::string &gameId, const std::function<bool()> &p
 std::string fetchCoverWiiU(const std::string &gameTdbId, const std::function<bool()> &proceed);
 // Fallback 128x128 TGA icon from Nintendo's IDBE service by 16-hex-char Title ID. Empty if unavailable.
 std::string fetchIconWiiU(const std::string &titleId, const std::function<bool()> &proceed);
+// Loads the compact IGDB screenshot index JSON (used as Tier 1 before Libretro fallback). Thread-safe.
+bool loadScreenshotIndex(const std::string &jsonText);
+// True once a non-empty screenshot index has been loaded.
+bool hasScreenshotIndex();
+// Gameplay screenshots: Tier 1 IGDB index (JPG), falling back to Tier 2 Libretro (PNG). Returns image blobs.
+std::vector<std::string> fetchScreenshots(const std::string &title, const std::string &region, bool isWiiU,
+                                          const std::function<bool()> &proceed);
 // Artwork made for Wii U channels. `cover` stays empty.
 Pictures fetch(const std::string &gameId, const std::function<bool()> &proceed);
 // Returns the files for the meta folder. Falls back to the cover, then to the title. Main thread only.
