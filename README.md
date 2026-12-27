@@ -24,11 +24,11 @@
 | :---: | :---: |
 | ![Wii Catalog](docs/screenshots/wii-browse.png) | ![Wii U Catalog](docs/screenshots/wiiu-browse.png) |
 
-| Game Details | Downloads Queue |
+| Game Details (`Details` tab) | Gameplay Photos (`Photos` tab) |
 | :---: | :---: |
-| ![Game Details](docs/screenshots/game-details.png) | ![Downloads Queue](docs/screenshots/downloads.png) |
+| ![Game Details](docs/screenshots/game-details.png) | ![Game Photos](docs/screenshots/game-photos.png) |
 
-*(Preview captures from the bundled desktop UI runner; on-console builds also include the 720p IGDB **Photos** tab, instant `Details / Photos` switching via **ZL/ZR**, and GameTDB controller recommendations.)*
+<p align="center"><img src="docs/screenshots/downloads.png" width="70%" alt="Downloads Queue"></p>
 
 ---
 
