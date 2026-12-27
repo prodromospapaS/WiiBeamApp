@@ -143,7 +143,7 @@ The repository includes a pre-built, key-free `content/screenshots.json` (1280×
 ## Credits
 
 - [wut](https://github.com/devkitPro/wut) and [libmocha](https://github.com/wiiu-env/libmocha)
-- [GameTDB](https://www.gametdb.com/), [IGDB](https://www.igdb.com/), and [UWUVCI-Images](https://github.com/UWUVCI-Prime/UWUVCI-Images)
+- [GameTDB](https://www.gametdb.com/), [IGDB](https://www.igdb.com/), [Archive.org](https://archive.org/), and [UWUVCI-Images](https://github.com/UWUVCI-Prime/UWUVCI-Images)
 - [NUSspli](https://github.com/V10lator/NUSspli) (Wii U title list & key derivation)
 - [NUSPacker](https://github.com/Maschell/nuspacker) (package layout)
 - [Dolphin](https://github.com/dolphin-emu/dolphin/blob/master/docs/WiaAndRvz.md) (RVZ/WIA specification)
