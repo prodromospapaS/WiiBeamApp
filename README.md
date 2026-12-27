@@ -11,7 +11,6 @@
   <img alt="Platform" src="https://img.shields.io/badge/platform-Wii%20U%20(Aroma)-009AC7">
   <img alt="Language" src="https://img.shields.io/badge/language-C%2B%2B20-blue">
   <img alt="Build" src="https://img.shields.io/badge/build-Docker%20%2B%20devkitPro-2496ED">
-  <img alt="Screenshots" src="https://img.shields.io/badge/screenshots-IGDB%20720p-9147FF">
 </p>
 
 ---
@@ -32,20 +31,13 @@
 
 ## Overview
 
-**One storefront for both generations.**  
-Switch seamlessly between Wii (Archive.org Redump) and Wii U (Nintendo's CDN) catalogs in a fast, controller-first interface built for your TV and GamePad.
+WiiBeam lets you browse, download, and install both Wii and Wii U games straight from your Wii U, with no PC needed.
 
-**See the game before you download.**  
-Every matching title opens with crisp 720p IGDB gameplay screenshots right next to its details, with smooth tab switching and a fullscreen gallery view.
+You can check a game's details and gameplay photos before downloading, and pick regional versions from the same page instead of scrolling past duplicates. For Wii games, it automatically suggests the right controller setup.
 
-**Smart defaults, zero guesswork.**  
-Wii games automatically highlight the best controller mode for each title (Classic Controller, sideways Wii Remote, or real Wii Remotes) using GameTDB metadata. Regional releases, demos, and event previews are tucked neatly under **Version**, keeping your grid clean and strictly A–Z.
+Downloads run in the background while you keep browsing. You can turn off the GamePad screen while you wait, or have the console shut down when the queue finishes. Large games are handled automatically for FAT32 SD cards and install to USB storage or console memory.
 
-**Built for real console sessions.**  
-Queue downloads in the background while you keep browsing, optionally shut down the console when finished, or turn off just the GamePad screen while your TV keeps showing live progress. Games over 4 GB split cleanly for FAT32 SD cards and install directly to USB storage or console memory.
-
-**Private by design.**  
-No API keys, no personal accounts, and no console keys are ever bundled with WiiBeam. Read how it stays clean in [SECURITY.md](SECURITY.md).
+No accounts, API keys, or console keys are bundled with the app. See [SECURITY.md](SECURITY.md) for details.
 
 ---
 
