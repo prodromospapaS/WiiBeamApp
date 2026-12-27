@@ -32,13 +32,13 @@
 
 ## Features
 
-- **Unified Wii & Wii U browsing** — Wii games from Archive.org's Redump collections and Wii U titles directly from Nintendo's CDN, sorted alphabetically with region filtering, genre filtering, search, and favorites.
-- **720p Gameplay Screenshots** — PlayStation Store / Steam-style **`Details | Photos (N)`** tabs powered by a compact IGDB index (`content/screenshots.json`, 1280×720 JPGs). Shows instantly on frame 0 with streaming photo load, smooth crossfade transitions, **ZL / ZR** tab switching, and a fullscreen lightbox viewer.
-- **Smart Wii Controller Recommendations** — Bundled GameTDB input metadata (`content/wii-controllers.txt`, 4,931 Wii titles) tags the recommended mode (`GamePad as Classic Controller`, `GamePad as Wii Remote (sideways)`, or `Real Wii Remotes only`) for each game while still letting you choose any mode manually.
-- **Grouped Versions, Demos & Previews** — Multiple releases, demos, and event previews are neatly grouped under each full game's **Version** selector for both Wii and Wii U (standalone demos stay hidden).
-- **Background Queue & GamePad-Only Sleep** — Queue downloads while you keep browsing, toggle auto-shutdown from Downloads (**+**), and press **X** (`GamePad off`) to turn off only the GamePad LCD while the TV keeps displaying live progress.
-- **FAT32-Safe Downloads & USB Installs** — Games over 4 GB are automatically split into FAT32-safe parts on the SD card, and Wii U/Wii packages install directly to USB storage or console memory.
-- **Privacy-First Design** — Zero API keys, personal credentials, or console keys are ever bundled in the app. See [SECURITY.md](SECURITY.md).
+- Browse both Wii (Archive.org Redump) and Wii U (Nintendo's CDN) libraries in one app, sorted A–Z with search, region, and genre filters plus favorites.
+- View 720p gameplay screenshots from IGDB right on the game page. Switch between **Details** and **Photos** with **ZL / ZR**, and open any image fullscreen with **L / R** to step through.
+- Wii games automatically recommend the right controller setup (Classic Controller, sideways Wii Remote, or real Wii Remotes) using GameTDB's input data, and you can still pick any mode manually.
+- Demos, event previews, and multiple regional versions are tucked under each full game's **Version** selector instead of cluttering the grid.
+- Downloads run in the background so you can keep browsing. You can toggle auto-shutdown from the Downloads screen (**+**) or turn off only the GamePad screen (**X**) while the TV keeps showing progress.
+- Games over 4 GB are split into FAT32-safe parts automatically on the SD card, and everything installs directly to USB storage or console memory.
+- No API keys, logins, or console keys are bundled with the app (see [SECURITY.md](SECURITY.md)).
 
 ---
 
