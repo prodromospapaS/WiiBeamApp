@@ -882,78 +882,8 @@ bool autoPickBase(bool quiet = false) {
 // title key is optional: titles with a public ticket on NUS need none, and the key is only ever sent to Nintendo.
 // With silent, a failed download shows no error dialog (used when an official base is fetched as a background
 // replacement for an injected one and we want to fall back quietly rather than interrupt the user). If stopped is
-// given, it is set to true when the user cancelled (as opposed to a genuine failure), so callers can abort the whole
-// operation instead of trying the next base or popping a picker.
-bool downloadBase(const std::string &presetTid = "", const std::string &presetName = "", bool silent = false,
-                  bool *stopped = nullptr) {
-    std::string tid = presetTid, key;
-    if (tid.empty()) {
-        if (!ui::keyboard("Base Title ID", "16 hex chars of a Wii Virtual Console title you own (e.g. 0005000010XXXXXX)", tid,
-                          16, "Next", false, true))
-            return false;
-        for (char &c : tid)
-            if (c >= 'a' && c <= 'f') c -= 32;
-        if (!nus::validTitleId(tid)) {
-            ui::message("Invalid Title ID", "Enter exactly 16 hexadecimal characters (0-9, A-F).");
-            return false;
-        }
-        if (!ui::keyboard("Title Key (optional)", "32 hex chars if NUS has no public ticket", key, 32, "Download", false, true))
-            return false;
-        for (char &c : key)
-            if (c >= 'a' && c <= 'f') c -= 32;
-        if (!nus::validTitleKey(key)) {
-            ui::message("Invalid Title Key", "Leave blank or enter exactly 32 hexadecimal characters (0-9, A-F).");
-            return false;
-        }
-    }
-    const nus::Entry entry{tid, key, presetName.empty() ? tid : presetName, "", ""};
-    auto doFetch = [&] {
-        HomeBlock home;
-        const console::Keys keys = console::keys();
-        console::removeFolder(OWN_BASE);
-        mkdir(HOME.c_str(), 0777);
-        mkdir(OWN_BASE.c_str(), 0777);
-        // Don't trust mkdir's return (it reports EEXIST if a stray folder lingered); just require the folder to exist.
-        if (!exists(OWN_BASE)) throw Error("The SD card could not be written.");
-        try {
-            ui::work("Downloading base title", [&] {
-                nus::fetchBase(
-                    entry, OWN_BASE, keys.wiiu,
-                    [&](const std::string &stage, uint64_t done, uint64_t total) {
-                        const std::string amount = total ? sizeText(done) + " / " + sizeText(total) : stage;
-                        ui::reportProgress({presetName.empty() ? "Base title" : presetName, "Nintendo CDN", amount, "—", "—"},
-                                           done, total, 0);
-                    },
-                    [] { return !ui::cancelled(); });
-            }, "Cancel");
-        } catch (...) {
-            console::removeFolder(OWN_BASE);
-            throw;
-        }
-    };
-    bool ok;
-    if (silent) {
-        ok = true;
-        try {
-            doFetch();
-        } catch (const Stopped &) {
-            ok = false;
-            if (stopped) *stopped = true; // the user pressed Stop, not a failure
-        } catch (...) {
-            ok = false; // fall back quietly; OWN_BASE was already cleaned up by doFetch
-        }
-    } else {
-        ok = attempt("Base title", doFetch);
-    }
-    if (!ok) return false;
-    baseFolder = OWN_BASE;
-    baseName = presetName.empty() ? ("Downloaded (" + tid + ")") : presetName;
-    trySaveSettings();
-    return true;
-}
-
-// Official Wii VC base titles (only Title IDs — downloaded straight from Nintendo's CDN). Shared by the foreground
-// downloader and the silent startup prefetch.
+// Official Wii VC base titles (only Title IDs — downloaded straight from Nintendo's CDN). Used by the silent startup
+// prefetch.
 struct BaseTitle {
     const char *tid;
     const char *name;
