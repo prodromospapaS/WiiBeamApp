@@ -35,7 +35,7 @@ WiiBeam lets you browse, download, and install both Wii and Wii U games straight
 
 You can check a game's details and gameplay photos before downloading, and pick regional versions from the same page instead of scrolling past duplicates. For Wii games, it automatically suggests the right controller setup.
 
-Downloads run in the background while you keep browsing. You can turn off the GamePad screen while you wait, or have the console shut down when the queue finishes. Large games are handled automatically for FAT32 SD cards and install to USB storage or console memory.
+Downloads run in the background while you keep browsing. You can turn off the GamePad screen while you wait, or have the console shut down when the queue finishes. Games install to USB storage or console memory.
 
 No accounts, API keys, or console keys are bundled with the app. See [SECURITY.md](SECURITY.md) for details.
 
