@@ -520,8 +520,7 @@ void cachedScreenshots(const ui::Game &g, const std::function<bool()> &proceed,
         std::lock_guard guard(screenCacheLock);
         bool anyCached = false;
         for (int i = 0; i < 10; i++) {
-            std::string s = readText(SCREENS + "/" + key + "_" + std::to_string(i) + ".img");
-            if (s.empty()) s = readText(SCREENS + "/" + key + "_" + std::to_string(i) + ".png");
+            std::string s = readText(SCREENS + "/" + key + "_" + std::to_string(i) + "_hd.img");
             if (s.empty()) break;
             anyCached = true;
             if (onPhoto) onPhoto(s);
@@ -539,7 +538,7 @@ void cachedScreenshots(const ui::Game &g, const std::function<bool()> &proceed,
             writeText(nonePath, "1");
         } else {
             for (size_t i = 0; i < fetched.size(); i++)
-                writeText(SCREENS + "/" + key + "_" + std::to_string(i) + ".img", fetched[i]);
+                writeText(SCREENS + "/" + key + "_" + std::to_string(i) + "_hd.img", fetched[i]);
         }
     }
 }

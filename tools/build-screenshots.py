@@ -35,7 +35,7 @@ PLATFORM_WII = 5
 PLATFORM_WIIU = 41
 PAGE_SIZE = 500
 MAX_SHOTS_PER_GAME = 8
-IMG_BASE = "https://images.igdb.com/igdb/image/upload/t_screenshot_med/"
+IMG_BASE = "https://images.igdb.com/igdb/image/upload/t_720p/"
 IMG_EXT = ".jpg"
 
 

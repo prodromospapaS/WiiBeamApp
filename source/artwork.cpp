@@ -197,7 +197,7 @@ bool isValidImageBlob(const std::string &data) {
 
 // Compact in-memory IGDB screenshot index (zero-DOM parsed for minimal RAM on Wii U).
 std::mutex screenIndexLock;
-std::string screenIndexBase = "https://images.igdb.com/igdb/image/upload/t_screenshot_med/";
+std::string screenIndexBase = "https://images.igdb.com/igdb/image/upload/t_720p/";
 std::string screenIndexExt = ".jpg";
 std::map<std::string, std::vector<std::string>> screenIndexWii;
 std::map<std::string, std::vector<std::string>> screenIndexWiiU;
@@ -278,7 +278,7 @@ bool loadScreenshotIndex(const std::string &jsonText) {
     skipWs(p, end);
     if (p >= end || *p != '{') return false;
     p++;
-    std::string base = "https://images.igdb.com/igdb/image/upload/t_screenshot_med/";
+    std::string base = "https://images.igdb.com/igdb/image/upload/t_720p/";
     std::string ext = ".jpg";
     std::map<std::string, std::vector<std::string>> wii, wiiu;
     std::string k;
