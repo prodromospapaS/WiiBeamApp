@@ -6,6 +6,9 @@ build/
 *.rpx
 *.wuhb
 dist/
+# Local agent state and scratch research
+.agents/
+research/
 # Never commit console keys, dumps or base title files
 *.iso
 *.wbfs

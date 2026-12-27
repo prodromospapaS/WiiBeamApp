@@ -1,118 +1,153 @@
 <p align="center"><img src="meta/logo.png" width="140" alt="WiiBeam logo"></p>
 
-# WiiBeam for Wii U
+<h1 align="center">WiiBeam for Wii U</h1>
 
-Downloads Wii games from Archive.org's Redump collections and Wii U titles from Nintendo's servers, and installs them
-to the Wii U Menu. The console does everything itself: no server, no PC and no pairing.
+<p align="center">
+  A standalone Wii U homebrew storefront &amp; installer.<br>
+  Browse, download, convert, and install Wii and Wii U games straight to the Wii U Menu — no PC required.
+</p>
 
-> Looking for the version that converts on Home Assistant? It is now
-> [WiiBeamAppHAOS](https://github.com/prodromospapaS/WiiBeamAppHAOS).
+<p align="center">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Wii%20U%20(Aroma)-009AC7">
+  <img alt="Language" src="https://img.shields.io/badge/language-C%2B%2B20-blue">
+  <img alt="Build" src="https://img.shields.io/badge/build-Docker%20%2B%20devkitPro-2496ED">
+  <img alt="Screenshots" src="https://img.shields.io/badge/screenshots-IGDB%20720p-9147FF">
+</p>
 
-> **Early version.** The converter is tested on a PC, but it has not been confirmed on a real console yet.
+> Looking for the Home Assistant converter? See [WiiBeamAppHAOS](https://github.com/prodromospapaS/WiiBeamAppHAOS).
 
-## What you need
+---
 
-- A Wii U with [Aroma](https://wiiu.hacks.guide/) and its signature patches
-- An internet connection: games are downloaded, never read from local dumps
-- An SD card with room for the download and the converted game (more while an archive unpacks)
-- For Wii games, a base Wii title — installed, downloaded from Nintendo, or dumped to `wiibeam/base`
+## Screenshots
 
-WiiBeam does not include games, base titles or console keys. Wii downloads come from Archive.org's public Redump
-collections using your own connection (and your own account when a collection asks for one); Wii U titles come straight
-from Nintendo's own servers. Download only titles you own.
+| Wii Catalog | Wii U Catalog |
+| :---: | :---: |
+| ![Wii Catalog](docs/screenshots/wii-browse.png) | ![Wii U Catalog](docs/screenshots/wiiu-browse.png) |
 
-## Use
+| Game Details | Downloads Queue |
+| :---: | :---: |
+| ![Game Details](docs/screenshots/game-details.png) | ![Downloads Queue](docs/screenshots/downloads.png) |
 
-1. Copy the `wiibeam` folder with `wiibeam.wuhb` to `wiiu/apps/` on the SD card.
-2. Open **WiiBeam**. For Wii games, choose a base Wii title to build around (**Settings → Base title**); it is only
-   read, never changed.
-3. On the **Wii** tab (Archive.org) or the **Wii U** tab (Nintendo's servers), pick a game, choose its options, and
-   install.
+*(Preview captures from the bundled desktop UI runner; on-console builds also include the 720p IGDB **Photos** tab, instant `Details / Photos` switching via **ZL/ZR**, and GameTDB controller recommendations.)*
 
-You choose where to install before the conversion starts, so you can leave the console alone after that. Keep the app
-open: the HOME Menu is blocked while it works. If installing fails, the converted game stays on the **Ready** page.
+---
 
-If no Wii title is installed, you can instead have WiiBeam download one. **Settings → Base title → Download a base from
-Nintendo (NUS)** fetches a Wii Virtual Console title you own straight from Nintendo's servers and unpacks it into
-`wiibeam/base`, so nothing has to be installed first. Enter its Title ID; the title key is worked out from the ID, so
-no key is needed. The title's own disc data is skipped, so only the small base files are downloaded. You can also copy
-the `code`, `content` and `meta` folders of a title you dumped to `wiibeam/base` yourself.
+## Features
 
-### Games
+- **Unified Wii & Wii U browsing** — Wii games from Archive.org's Redump collections and Wii U titles directly from Nintendo's CDN, sorted alphabetically with region filtering, genre filtering, search, and favorites.
+- **720p Gameplay Screenshots** — PlayStation Store / Steam-style **`Details | Photos (N)`** tabs powered by a compact IGDB index (`content/screenshots.json`, 1280×720 JPGs). Shows instantly on frame 0 with streaming photo load, smooth crossfade transitions, **ZL / ZR** tab switching, and a fullscreen lightbox viewer.
+- **Smart Wii Controller Recommendations** — Bundled GameTDB input metadata (`content/wii-controllers.txt`, 4,931 Wii titles) tags the recommended mode (`GamePad as Classic Controller`, `GamePad as Wii Remote (sideways)`, or `Real Wii Remotes only`) for each game while still letting you choose any mode manually.
+- **Grouped Versions, Demos & Previews** — Multiple releases, demos, and event previews are neatly grouped under each full game's **Version** selector for both Wii and Wii U (standalone demos stay hidden).
+- **Background Queue & GamePad-Only Sleep** — Queue downloads while you keep browsing, toggle auto-shutdown from Downloads (**+**), and press **X** (`GamePad off`) to turn off only the GamePad LCD while the TV keeps displaying live progress.
+- **FAT32-Safe Downloads & USB Installs** — Games over 4 GB are automatically split into FAT32-safe parts on the SD card, and Wii U/Wii packages install directly to USB storage or console memory.
+- **Privacy-First Design** — Zero API keys, personal credentials, or console keys are ever bundled in the app. See [SECURITY.md](SECURITY.md).
 
-The **Games** page lists the games in Archive.org's Wii Redump collections. Pick one, choose a version if more than one
-exists, and it downloads to the SD card, unpacks, and converts and installs. Where to install and the other questions
-come before the download starts. Most games download without an account; if a collection asks you to sign in, add your
-Archive.org email and password under **Settings → Archive.org account**, which are sent only to Archive.org and kept on
-the SD card.
+---
 
-By default the download is deleted once the game is installed, and a stopped download is removed. Turn on
-**Settings → Keep downloaded games** to keep disc images in `wiibeam/downloads` (a reinstall then skips the download)
-and to resume stopped downloads. **Settings → Downloaded games** shows their size and deletes them, and **Settings →
-SD card** shows the card's free space.
+## Requirements
 
-The Wii U reads only FAT32 SD cards, which hold at most 4 GB per file, so large downloads (`.zip`, `.zip.1`, ...)
-and extracted disc images (`.iso`, `.is1`, ...) are automatically split into FAT32-safe parts.
+- A Wii U running [Aroma](https://wiiu.hacks.guide/) with signature patches
+- An active internet connection on the console
+- A FAT32 SD card with free space for downloads and conversion
+- A USB drive (recommended) or console memory for installing games
+- For Wii games: a base Wii Virtual Console title (installed, downloaded in-app via **Settings**, or placed in `wiibeam/base`)
 
-### Wii U titles
+> WiiBeam does **not** include games, base titles, or console keys. Download only titles you own.
 
-The **Wii U** tab is a catalog of Wii U titles. Pick one and it downloads straight from Nintendo's servers and installs
-to the Wii U Menu — no title key to find or enter, because WiiBeam works each title's key out from its Title ID. You
-choose the console or a USB drive first. Download only titles you own.
+---
 
-The catalog is refreshed at build time from a public title list, and a `wiibeam/catalog.txt` you drop on the SD card
-adds to it (one title per line, `TITLEID|TITLEKEY|Name|Region|Genre|ArtID|Description`; only the Title ID is required).
-A title you add by hand from the tab, with its own key if you have one, is kept in `wiibeam/nus.txt`.
+## Installation & Usage
 
-### Formats
+1. Download or build `wiibeam.wuhb`.
+2. Copy it to your SD card at:
+   ```text
+   sd:/wiiu/apps/wiibeam/wiibeam.wuhb
+   ```
+3. Launch **WiiBeam** from the Wii U Menu.
+4. On first run, choose your default **Install target** (`USB storage`, `Console memory`, or `Ask each time`).
+5. Browse the **Wii** or **Wii U** tab, press **ZL / ZR** to switch between **Details** and **Photos**, select a game, and press **Download**.
 
-| Format | Notes |
+### Key Controls
+
+| Screen | Controls |
 | :-- | :-- |
-| `.rvz` | Recommended. Use Zstandard compression, Dolphin's default. |
-| `.wbfs` | Also split into `.wbf1`, `.wbf2`, ... |
-| `.iso` | FAT32 cannot hold files over 4 GB, so split it into `.iso`, `.is1`, ... or use RVZ |
-| `.wia` | Only uncompressed |
+| **Browse** | `L`/`R` Switch tabs · `−` Region · `X` Genre · `Y` Search · `A` Open game |
+| **Game Page** | `ZL`/`ZR` Details / Photos · `L`/`R` Prev / Next photo · `X` Favorite · `+` Download / Remove · `B` Back |
+| **Downloads** | `+` Turn off when done · `X` GamePad off (TV stays live) · `A` Cancel / Remove · `Y` Move up / Retry |
 
-Korean discs need RVZ, because the console does not provide their key.
+---
 
-## How it works
+## Building from Source
 
-The dump is read, converted and packed in one pass from the SD card to the SD card. Sectors that no file on the disc uses
-are left out, which also skips the update partition. Reading, encryption on all three processor cores, and writing run
-side by side. The package needs hashes of up to 256 MB of data that comes later, so that much is held in memory instead of
-going back and forth on the SD card.
-
-The encryption keys are read from the console, kept in memory and never saved or sent. Apart from downloading games (the
-Games page and the Wii U tab), the app only goes online for covers, menu artwork and descriptions, and works without them.
-
-## Development
-
-All scripts need only Docker.
+All build, test, and preview scripts require only **Docker**.
 
 ```sh
-./build.sh       # builds build/wiibeam.wuhb
-tests/run.sh     # converts made-up discs and checks them against wit, nod and NUSPacker
-preview/run.sh   # runs the app on your PC and saves screenshots
+./build.sh         # builds build/wiibeam.wuhb
+./send.sh <ip>     # uploads build/wiibeam.wuhb via FTPiiU (close WiiBeam on console first)
+tests/run.sh       # runs converter tests against wit, nod, and NUSPacker
+preview/run.sh     # runs the desktop UI preview and saves screenshots to build/preview/
 ```
 
-| File | Contents |
-| :-- | :-- |
-| `source/disc.cpp` | Reads ISO, WBFS, RVZ and WIA |
-| `source/convert.cpp` | Builds the Wii U title: disc container, firmware patches and settings |
-| `source/package.cpp` | Writes the installable package |
-| `source/artwork.cpp`, `net.cpp` | Covers, menu icon and boot screens; HTTP, including the resumable downloader |
-| `source/archive.cpp` | Archive.org catalog, sign-in and game download |
-| `source/zip.cpp`, `json.h` | Unpacks a downloaded archive; reads catalog and sign-in replies |
-| `source/console.cpp` | Installed titles, keys and installing |
-| `source/ui.cpp`, `main.cpp` | Screens and app flow |
+### Optional: Refreshing the IGDB Screenshot Index
+
+The repository includes a pre-built, key-free `content/screenshots.json` (1280×720 IGDB image IDs for Wii and Wii U). To refresh it automatically:
+
+1. Create a free Twitch Developer application at https://dev.twitch.tv/console/apps (`https://localhost`, category `Application Integration`, type `Confidential`).
+2. Add repository secrets `IGDB_CLIENT_ID` and `IGDB_CLIENT_SECRET` in GitHub **Settings → Secrets and variables → Actions**.
+3. Run the **Update IGDB screenshot index** workflow (also runs automatically once a month).
+
+---
+
+## Repository Structure
+
+```text
+├── .github/workflows/screenshots.yml   # Automated monthly IGDB screenshot index refresh
+├── content/                            # Bundled catalogs & metadata (no secrets/keys)
+│   ├── cacert.pem
+│   ├── genres.json
+│   ├── screenshots.json                # 720p IGDB image ID index (Wii + Wii U)
+│   ├── titles.txt                      # Wii GameTDB titles
+│   ├── wii-controllers.txt             # GameTDB recommended controller modes (4,931 titles)
+│   ├── wii-descs.txt                   # Wii game descriptions
+│   └── wiiu-catalog.txt                # Wii U title catalog (no title keys)
+├── docs/screenshots/                   # README showcase screenshots
+├── meta/                               # App icon, TV/DRC splash images, and logo
+├── preview/                            # Headless desktop UI preview harness
+├── source/                             # C++20 Wii U application source
+│   ├── archive.{h,cpp}                 # Archive.org catalog, grouping, controller hints
+│   ├── artwork.{h,cpp}                 # Covers, icons, boot screens, IGDB 720p screenshots
+│   ├── console.{h,cpp}                 # Installed titles, console keys, MCP installer
+│   ├── convert.{h,cpp}                 # Wii → Wii U VC container & firmware patches
+│   ├── crypto.{h,cpp}                  # AES / SHA / title key derivation
+│   ├── disc.{h,cpp}                    # ISO, WBFS, RVZ, and WIA readers
+│   ├── main.cpp                        # App flow, queues, settings, caching
+│   ├── net.{h,cpp}                     # Keep-alive HTTP/HTTPS resumable downloader
+│   ├── nus.{h,cpp}                     # Nintendo CDN metadata & download
+│   ├── package.{h,cpp}                 # Installable NUS package writer
+│   ├── ui.{h,cpp}                      # SDL2 UI, Details/Photos tabs, lightbox, GamePad sleep
+│   └── zip.{h,cpp}                     # Archive extraction
+├── tests/                              # Disc conversion & installer tests
+├── tools/                              # Metadata index builders
+│   ├── build-screenshots.py            # IGDB v4 → content/screenshots.json
+│   ├── build-titles.py                 # napi + GameTDB → content/wiiu-catalog.txt
+│   ├── build-wii-controllers.py        # GameTDB wiitdb.xml → content/wii-controllers.txt
+│   └── build-wii-descs.py              # GameTDB → content/wii-descs.txt
+├── Dockerfile
+├── Makefile
+├── build.sh
+├── send.sh
+└── SECURITY.md
+```
+
+---
 
 ## Credits
 
-[wut](https://github.com/devkitPro/wut), [libmocha](https://github.com/wiiu-env/libmocha),
-[GameTDB](https://www.gametdb.com/) and [UWUVCI-Images](https://github.com/UWUVCI-Prime/UWUVCI-Images). The Wii U title
-list and the key-from-Title-ID scheme follow [NUSspli](https://github.com/V10lator/NUSspli). The package layout
-follows [NUSPacker](https://github.com/Maschell/nuspacker), RVZ support follows
-[Dolphin's documentation](https://github.com/dolphin-emu/dolphin/blob/master/docs/WiaAndRvz.md), and the firmware patches
-come from FIX94's [nfs2iso2nfs](https://github.com/FIX94/nfs2iso2nfs).
+- [wut](https://github.com/devkitPro/wut) and [libmocha](https://github.com/wiiu-env/libmocha)
+- [GameTDB](https://www.gametdb.com/), [IGDB](https://www.igdb.com/), and [UWUVCI-Images](https://github.com/UWUVCI-Prime/UWUVCI-Images)
+- [NUSspli](https://github.com/V10lator/NUSspli) (Wii U title list & key derivation)
+- [NUSPacker](https://github.com/Maschell/nuspacker) (package layout)
+- [Dolphin](https://github.com/dolphin-emu/dolphin/blob/master/docs/WiaAndRvz.md) (RVZ/WIA specification)
+- [nfs2iso2nfs](https://github.com/FIX94/nfs2iso2nfs) (Wii firmware patches)
 
-Not affiliated with Nintendo.
+*Not affiliated with Nintendo.*
