@@ -73,14 +73,6 @@ No API keys, no personal accounts, and no console keys are ever bundled with Wii
 
 > **Tip:** Signing in with a free Archive.org account can improve download speeds for Wii games.
 
-### Key Controls
-
-| Screen | Controls |
-| :-- | :-- |
-| **Browse** | `L`/`R` Switch tabs · `−` Region · `X` Genre · `Y` Search · `A` Open game |
-| **Game Page** | `ZL`/`ZR` Details / Photos · `L`/`R` Prev / Next photo · `X` Favorite · `+` Download / Remove · `B` Back |
-| **Downloads** | `+` Turn off when done · `X` GamePad off (TV stays live) · `A` Cancel / Remove · `Y` Move up / Retry |
-
 ---
 
 ## Credits
