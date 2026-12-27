@@ -585,26 +585,6 @@ std::string cachedCover(const std::string &id) {
 
 constexpr time_t COVER_MAX_AGE = 7 * 24 * 3600; // match the catalog cache's own freshness window
 
-uint64_t folderSize(const std::string &folder) {
-    uint64_t total = 0;
-    if (DIR *d = opendir(folder.c_str())) {
-        while (dirent *e = readdir(d)) {
-            if (e->d_name[0] == '.') continue;
-            struct stat st {};
-            if (stat((folder + "/" + e->d_name).c_str(), &st) == 0 && S_ISREG(st.st_mode)) total += st.st_size;
-        }
-        closedir(d);
-    }
-    return total;
-}
-
-[[maybe_unused]] uint64_t cacheSize() {
-    uint64_t total = folderSize(COVERS);
-    struct stat st {};
-    if (stat(CATALOG_CACHE.c_str(), &st) == 0) total += (uint64_t) st.st_size;
-    return total;
-}
-
 // Drops cached covers that have not been refreshed in a while, so the cache cannot grow without bound.
 void trimCovers() {
     const time_t now = time(nullptr);
@@ -619,15 +599,6 @@ void trimCovers() {
         closedir(d);
     }
     for (auto &p : old) unlink(p.c_str());
-}
-
-[[maybe_unused]] void clearCache() {
-    console::removeFolder(COVERS);
-    mkdir(COVERS.c_str(), 0777);
-    unlink(CATALOG_CACHE.c_str());
-    std::lock_guard guard(coverCacheLock);
-    coverIndex.clear();
-    coverIndexReady = true;
 }
 
 // -- Quit log ------------------------------------------------------------------
@@ -679,26 +650,6 @@ void removePackage(const std::string &id) {
 bool packageReady(const std::string &id, const std::string &mode) {
     const auto note = lines(readText(packageNote(id)));
     return note.size() >= 2 && (note.size() < 3 || note[2] == mode) && exists(packageFolder(id) + "/title.tmd");
-}
-
-// Finished packages that still have to be installed. Unfinished ones are left over from a power cut and removed.
-[[maybe_unused]] std::vector<Package> packages() {
-    std::vector<Package> out;
-    std::vector<std::string> broken;
-    if (DIR *d = opendir((SD + PACKAGES).c_str())) {
-        while (dirent *e = readdir(d)) {
-            const std::string id = e->d_name;
-            struct stat st {};
-            if (id[0] == '.' || stat(packageFolder(id).c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-            const auto note = lines(readText(packageNote(id)));
-            if (note.size() < 2 || !exists(packageFolder(id) + "/title.tmd")) broken.push_back(id);
-            else out.push_back({id, note[0], strtoull(note[1].c_str(), nullptr, 10)});
-        }
-        closedir(d);
-    }
-    for (auto &id : broken) removePackage(id);
-    std::sort(out.begin(), out.end(), [](auto &a, auto &b) { return a.name < b.name; });
-    return out;
 }
 
 // Asks where to install. Returns false if the user went back.
@@ -1094,27 +1045,6 @@ bool adoptPrefetchedBase() {
         return true;
     }
     return false;
-}
-
-// The manual base picker is no longer offered in Settings (the base is downloaded automatically); kept for reference.
-[[maybe_unused]] bool chooseBase() {
-    const std::vector<console::Title> found = wiiTitles();
-    std::vector<ui::Choice> names;
-    names.push_back({"Download base automatically",
-                     "Recommended — no Wii game needed on your console.", -1, ui::Choice::Good});
-    for (auto &t : found) {
-        const std::string where = t.device == "USB" ? "USB storage" : t.device == "SD" ? "SD card" : "console memory";
-        const std::string detail = t.injected ? "Injected title (not recommended) · " + where : "Official Wii VC · " + where;
-        names.push_back({t.name, detail, -1, t.injected ? ui::Choice::Bad : ui::Choice::Good});
-    }
-    names.push_back({"Enter a custom Title ID...",
-                     "Download a different Wii Virtual Console base from NUS.", -1, ui::Choice::Normal});
-    const int at = ui::list("Pick a base Wii title", names).index;
-    if (at < 0) return false;
-    if (at == 0) return downloadAutoBase();
-    if ((size_t) at > found.size()) return downloadBase();
-    setBase(found[at - 1]);
-    return true;
 }
 
 std::mutex baseLock;               // baseFolder: written by the UI thread, read by the engine
@@ -2260,15 +2190,6 @@ ui::Result showQueue() {
         saveQueue();
     };
     return ui::downloads(provide, act);
-}
-
-// "12.3 GB free of 29.7 GB", measured in the background.
-[[maybe_unused]] std::string sdSpaceText() {
-    uint64_t free = 0, total = 0;
-    bool ok = false;
-    ui::work("SD card", [&] { ok = console::sdSpace(free, total); }, "");
-    if (!ok) return "Could not be measured.";
-    return sizeText(free) + " free" + (total ? " of " + sizeText(total) : "") + ".";
 }
 
 void editWiiUFilters() {

@@ -9,9 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <map>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 
 namespace {
 struct FreeSurface {
@@ -199,8 +199,8 @@ bool isValidImageBlob(const std::string &data) {
 std::mutex screenIndexLock;
 std::string screenIndexBase = "https://images.igdb.com/igdb/image/upload/t_720p/";
 std::string screenIndexExt = ".jpg";
-std::map<std::string, std::vector<std::string>> screenIndexWii;
-std::map<std::string, std::vector<std::string>> screenIndexWiiU;
+std::unordered_map<std::string, std::vector<std::string>> screenIndexWii;
+std::unordered_map<std::string, std::vector<std::string>> screenIndexWiiU;
 
 bool readJsonString(const char *&p, const char *end, std::string &out) {
     out.clear();
@@ -227,7 +227,8 @@ void skipWs(const char *&p, const char *end) {
     while (p < end && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')) p++;
 }
 
-void parsePlatformMap(const char *&p, const char *end, std::map<std::string, std::vector<std::string>> &dest) {
+void parsePlatformMap(const char *&p, const char *end,
+                      std::unordered_map<std::string, std::vector<std::string>> &dest) {
     skipWs(p, end);
     if (p >= end || *p != '{') return;
     p++;
@@ -280,7 +281,9 @@ bool loadScreenshotIndex(const std::string &jsonText) {
     p++;
     std::string base = "https://images.igdb.com/igdb/image/upload/t_720p/";
     std::string ext = ".jpg";
-    std::map<std::string, std::vector<std::string>> wii, wiiu;
+    std::unordered_map<std::string, std::vector<std::string>> wii, wiiu;
+    wii.reserve(5000);
+    wiiu.reserve(3200);
     std::string k;
     while (p < end) {
         skipWs(p, end);
