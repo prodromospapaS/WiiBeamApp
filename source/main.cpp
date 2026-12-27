@@ -2402,6 +2402,15 @@ void runFirstRunWizard() {
     else if (targetPick == 1) defaultTarget = 2;
     else if (targetPick == 2) defaultTarget = 0;
 
+    if (ui::running() && !account.signedIn()) {
+        const int accPick = ui::list("Archive.org account (optional)",
+                                     {{"Sign in", "Faster Wii download speeds."},
+                                      {"Skip", "You can always sign in later."}},
+                                     1)
+                                .index;
+        if (accPick == 0) accountSettings();
+    }
+
     firstRunDone = true;
     trySaveSettings();
 }
