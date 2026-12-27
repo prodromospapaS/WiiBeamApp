@@ -26,7 +26,7 @@
 | :---: | :---: |
 | ![Game Details](docs/screenshots/game-details.png) | ![Game Photos](docs/screenshots/game-photos.png) |
 
-<p align="center"><img src="docs/screenshots/downloads.png" width="70%" alt="Downloads Queue"></p>
+<p align="center"><strong>Downloads Queue</strong><br><img src="docs/screenshots/downloads.png" width="70%" alt="Downloads Queue"></p>
 
 ---
 
