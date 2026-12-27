@@ -50,9 +50,8 @@
 - An active internet connection on the console
 - A FAT32 SD card with free space for downloads and conversion
 - A USB drive (recommended) or console memory for installing games
-- For Wii games: a base Wii Virtual Console title (installed, downloaded in-app via **Settings**, or placed in `wiibeam/base`)
 
-> WiiBeam does **not** include games, base titles, or console keys. Download only titles you own.
+> WiiBeam does **not** include games, base titles, or console keys. Any required Wii base setup is handled automatically during first-run startup. Download only titles you own.
 
 ---
 
