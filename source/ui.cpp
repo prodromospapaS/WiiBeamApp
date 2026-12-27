@@ -244,7 +244,9 @@ bool coversAbandoned = false; // a thread was still busy when the app quit
 std::atomic<bool> coverStop{false};
 std::atomic<bool> coverPaused{false};
 std::function<std::string(const std::string &)> coverSource;
-std::function<std::vector<std::string>(const ui::Game &, const std::function<bool()> &)> screenshotSource;
+std::function<void(const ui::Game &, const std::function<bool()> &, const std::function<void(const std::string &)> &)>
+    screenshotSource;
+std::function<int(const ui::Game &)> screenshotCountSource;
 
 SDL_Surface *decodeCoverSurface(const std::string &data) {
     if (data.size() < 18) return nullptr;
@@ -936,9 +938,16 @@ void setCoverSource(std::function<std::string(const std::string &)> source) {
 }
 
 void setScreenshotSource(
-    std::function<std::vector<std::string>(const Game &, const std::function<bool()> &)> source) {
+    std::function<void(const ui::Game &, const std::function<bool()> &, const std::function<void(const std::string &)> &)>
+        source) {
     SDL_LockMutex(coverLock);
     screenshotSource = std::move(source);
+    SDL_UnlockMutex(coverLock);
+}
+
+void setScreenshotCountSource(std::function<int(const ui::Game &)> source) {
+    SDL_LockMutex(coverLock);
+    screenshotCountSource = std::move(source);
     SDL_UnlockMutex(coverLock);
 }
 
@@ -1484,27 +1493,28 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
     };
     auto shotState = std::make_shared<ShotState>();
     SlideGuard slideGuard{slides, shotState};
+    int expectedPhotos = 0;
     {
         SDL_LockMutex(coverLock);
         auto src = screenshotSource;
+        auto countSrc = screenshotCountSource;
         SDL_UnlockMutex(coverLock);
+        if (countSrc) expectedPhotos = std::max(0, countSrc(game));
         if (src) {
             Game gameCopy = game;
             std::thread([shotState, gameCopy, src]() {
                 auto proceed = [&]() { return !shotState->stop.load() && alive; };
-                std::vector<std::string> blobs;
-                try {
-                    blobs = src(gameCopy, proceed);
-                } catch (...) {
-                    return;
-                }
-                for (const std::string &blob : blobs) {
-                    if (!proceed()) break;
+                auto onPhoto = [&](const std::string &blob) {
+                    if (!proceed()) return;
                     SDL_Surface *sf = decodeCoverSurface(blob);
-                    if (!sf) continue;
+                    if (!sf) return;
                     SDL_LockMutex(shotState->lock);
                     shotState->pending.push_back(sf);
                     SDL_UnlockMutex(shotState->lock);
+                };
+                try {
+                    src(gameCopy, proceed, onPhoto);
+                } catch (...) {
                 }
             }).detach();
         }
@@ -1648,12 +1658,14 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         SDL_Rect mainCard{404, 112, 832, 524};
         fill(mainCard, PANEL, 20);
 
-        // Header tabs: Details (always full-width description) | Photos (only shown when screenshots are available)
+        // Header tabs: Details (always full-width description) | Photos (shown instantly on frame 0 via local index)
+        const bool hasPhotosTab = expectedPhotos > 0 || !slides.empty();
+        const int tabPhotoCount = std::max(expectedPhotos, (int) slides.size());
         bool tabDetailsHit = false, tabPhotosHit = false;
-        if (!slides.empty()) {
+        if (hasPhotosTab) {
             const int tx = mainCard.x + 26, ty = mainCard.y + 12, th = 44;
             const std::string detLbl = "Details";
-            const std::string phoLbl = "Photos (" + std::to_string(slides.size()) + ")";
+            const std::string phoLbl = "Photos (" + std::to_string(tabPhotoCount) + ")";
             const int detW = textWidth(detLbl, NORMAL) + 32;
             const int phoW = textWidth(phoLbl, NORMAL) + 32;
             SDL_Rect detRect{tx, ty, detW, th};
@@ -1746,15 +1758,21 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
         // Middle region: full-width scrollable synopsis on Details, or full-width 16:9 gallery on Photos
         const int midH = std::max(40, synBottom - iy);
         bool mediaHit = false;
-        if (mediaTab && !slides.empty()) {
+        if (mediaTab && hasPhotosTab) {
             SDL_Rect mediaRect{mainCard.x + 30, iy, mainCard.w - 60, midH};
             mediaHit = s.item(98, mediaRect);
             if (s.focus == 98) fill(grow(mediaRect, 3), ACCENT, 14);
             fill(mediaRect, {12, 15, 22, 255}, 12);
-            drawCarousel(mediaRect, true);
-            if (slides.size() > 1) {
-                if (s.pressed(L) || s.pressed(LEFT)) stepSlide(-1);
-                if (s.pressed(R) || s.pressed(RIGHT)) stepSlide(1);
+            if (!slides.empty()) {
+                drawCarousel(mediaRect, true);
+                if (slides.size() > 1) {
+                    if (s.pressed(L) || s.pressed(LEFT)) stepSlide(-1);
+                    if (s.pressed(R) || s.pressed(RIGHT)) stepSlide(1);
+                }
+            } else {
+                spinner(mediaRect.x + mediaRect.w / 2, mediaRect.y + mediaRect.h / 2 - 14);
+                middle("Loading photos...", mediaRect.x + mediaRect.w / 2, mediaRect.y + mediaRect.h / 2 + 24, SMALL,
+                       DIM, Center);
             }
         } else {
             SDL_Rect synArea{mainCard.x + 30, iy, mainCard.w - 76, midH};
@@ -1767,7 +1785,7 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
                 if (maxScroll > 0 && in.dy && SDL_PointInRect(&startPt, &synArea)) {
                     synScroll -= in.dy;
                 }
-                if (maxScroll > 0) {
+                if (maxScroll > 0 && !hasPhotosTab) {
                     if (s.pressed(ZL)) synScroll -= 80;
                     if (s.pressed(ZR)) synScroll += 80;
                 }
@@ -1843,8 +1861,8 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
                                         : state == DownloadState::Waiting     ? "Remove"
                                         : state == DownloadState::Downloading ? "Cancel"
                                                                               : "Download"});
-        if (!slides.empty()) {
-            hints.push_back({Y, "Y", mediaTab ? "Details" : "Photos"});
+        if (hasPhotosTab) {
+            hints.push_back({ZL, "ZL ZR", "Details / Photos"});
             if (mediaTab && slides.size() > 1) hints.push_back({R, "L R", "Prev / Next"});
         }
         hints.push_back({X, "X", isFavorite ? "Unfavorite" : "Favorite"});
@@ -1854,7 +1872,10 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
 
         if (tabDetailsHit) mediaTab = false;
         if (tabPhotosHit) mediaTab = true;
-        if (!slides.empty() && s.pressed(Y)) mediaTab = !mediaTab;
+        if (hasPhotosTab) {
+            if (s.pressed(ZL)) mediaTab = false;
+            if (s.pressed(ZR)) mediaTab = true;
+        }
         if (!slides.empty() && mediaTab && mediaHit) lightbox = true;
         bool back = s.pressed(B);
         s.end();

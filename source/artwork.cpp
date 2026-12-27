@@ -318,8 +318,20 @@ bool hasScreenshotIndex() {
     return !screenIndexWii.empty() || !screenIndexWiiU.empty();
 }
 
+int screenshotCount(const std::string &title, bool isWiiU) {
+    const std::string key = normTitleKey(title);
+    if (key.empty()) return 0;
+    std::lock_guard guard(screenIndexLock);
+    const auto &primary = isWiiU ? screenIndexWiiU : screenIndexWii;
+    if (auto it = primary.find(key); it != primary.end()) return (int) std::min<size_t>(it->second.size(), 6);
+    const auto &secondary = isWiiU ? screenIndexWii : screenIndexWiiU;
+    if (auto it2 = secondary.find(key); it2 != secondary.end()) return (int) std::min<size_t>(it2->second.size(), 6);
+    return 0;
+}
+
 std::vector<std::string> fetchScreenshots(const std::string &title, const std::string &region, bool isWiiU,
-                                          const std::function<bool()> &proceed) {
+                                          const std::function<bool()> &proceed,
+                                          const std::function<void(const std::string &)> &onPhoto) {
     (void) region;
     std::string base, ext;
     std::vector<std::string> ids;
@@ -345,7 +357,10 @@ std::vector<std::string> fetchScreenshots(const std::string &title, const std::s
     for (size_t i = 0; i < limit; i++) {
         if (proceed && !proceed()) break;
         std::string img = net::fetch(base + ids[i] + ext, proceed);
-        if (isValidImageBlob(img)) found.push_back(std::move(img));
+        if (isValidImageBlob(img)) {
+            if (onPhoto) onPhoto(img);
+            found.push_back(std::move(img));
+        }
     }
     return found;
 }

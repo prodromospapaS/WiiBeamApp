@@ -85,9 +85,13 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
 
 // Covers are fetched on their own thread. The source returns PNG data, or nothing if there is no cover.
 void setCoverSource(std::function<std::string(const std::string &gameId)> source);
-// Gameplay screenshots are fetched on demand when a game page opens. Returns PNG/JPG blobs, or empty if none.
+// Gameplay screenshots are fetched on demand when a game page opens, streaming each blob via `onPhoto`.
 void setScreenshotSource(
-    std::function<std::vector<std::string>(const Game &game, const std::function<bool()> &proceed)> source);
+    std::function<void(const Game &game, const std::function<bool()> &proceed,
+                       const std::function<void(const std::string &)> &onPhoto)>
+        source);
+// Fast 0 ms lookup returning how many screenshots a game has (so the Photos tab shows immediately on frame 0).
+void setScreenshotCountSource(std::function<int(const Game &game)> source);
 // Decode an already-cached cover image into the UI texture queue (safe from a background thread; never blocks on I/O).
 void preloadCover(const std::string &gameId, const std::string &data);
 

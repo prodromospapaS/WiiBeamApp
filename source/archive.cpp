@@ -40,6 +40,7 @@ const std::map<std::string, std::string> REGION_ID_PREF = {
 
 std::map<std::string, std::string> genreById;         // id -> genre
 std::map<std::string, std::string> descById;          // id -> synopsis
+std::map<std::string, std::string> controllerById;    // id -> recommended MODES key
 std::map<std::string, std::vector<std::string>> byNorm; // normalized title -> ids
 bool dataLoaded = false;
 
@@ -370,6 +371,18 @@ void initData() {
         }
     } catch (const Error &) {
     }
+    try {
+        std::string text = readFile("/vol/content/wii-controllers.txt");
+        for (size_t at = 0; at < text.size();) {
+            size_t end = std::min(text.find('\n', at), text.size());
+            std::string l = trim(text.substr(at, end - at));
+            at = end + 1;
+            if (l.empty() || l[0] == '#') continue;
+            size_t tab = l.find('\t');
+            if (tab == 6) controllerById[l.substr(0, 6)] = l.substr(tab + 1);
+        }
+    } catch (const Error &) {
+    }
 }
 
 // -- Catalog ------------------------------------------------------------------
@@ -510,6 +523,15 @@ std::string synopsisFor(const std::string &id) {
     if (id.size() < 3) return "";
     if (auto it = descById.find(id); it != descById.end()) return it->second;
     for (const auto &kv : descById) // another region's revision of the same game (same 3-char serial)
+        if (kv.first.compare(0, 3, id, 0, 3) == 0) return kv.second;
+    return "";
+}
+
+std::string recommendedControllerFor(const std::string &id) {
+    initData();
+    if (id.size() < 3) return "";
+    if (auto it = controllerById.find(id); it != controllerById.end()) return it->second;
+    for (const auto &kv : controllerById) // another region's revision of the same game (same 3-char serial)
         if (kv.first.compare(0, 3, id, 0, 3) == 0) return kv.second;
     return "";
 }

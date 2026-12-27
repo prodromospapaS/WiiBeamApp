@@ -62,6 +62,8 @@ std::string coverIdFor(const std::string &name, const std::string &region = "");
 // The GameTDB synopsis for a resolved Wii cover id (6 chars), or "" if none. Loads the bundled descriptions on first
 // use. A 4-char prefix is tried too, so regional revisions share a description.
 std::string synopsisFor(const std::string &id);
+// Recommended WiiBeam controller mode key for a Wii GameTDB id (from wiitdb.xml), or empty if unknown.
+std::string recommendedControllerFor(const std::string &id);
 
 // Extra request headers that carry the saved sign-in, or none.
 std::vector<std::string> authHeaders(const Account &a);

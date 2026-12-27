@@ -484,12 +484,12 @@ void ensureScreenshotIndex(const std::function<bool()> &proceed) {
         if (screenIndexAttempted) return;
         screenIndexAttempted = true;
     }
-    // 1. Cached index on SD card.
-    const std::string sdPath = SCREENS + "/index.json";
-    std::string raw = readText(sdPath);
+    // 1. Bundled index inside the .wuhb (fastest, always matches this build).
+    std::string raw = readText(SCREEN_INDEX_BUNDLED);
     if (!raw.empty() && artwork::loadScreenshotIndex(raw)) return;
-    // 2. Bundled index inside the .wuhb (if present).
-    raw = readText(SCREEN_INDEX_BUNDLED);
+    // 2. Cached index on SD card.
+    const std::string sdPath = SCREENS + "/index.json";
+    raw = readText(sdPath);
     if (!raw.empty() && artwork::loadScreenshotIndex(raw)) return;
     // 3. Online fetch from GitHub (no API key needed on console).
     if (proceed && !proceed()) return;
@@ -501,28 +501,37 @@ void ensureScreenshotIndex(const std::function<bool()> &proceed) {
     }
 }
 
-std::vector<std::string> cachedScreenshots(const ui::Game &g, const std::function<bool()> &proceed) {
+bool isWiiUGame(const ui::Game &g) {
+    return g.cover.rfind("wiiu-", 0) == 0 || g.cover.rfind("idbe-", 0) == 0 ||
+           (g.id.size() == 16 && g.id.rfind("000500", 0) == 0);
+}
+
+int cachedScreenshotCount(const ui::Game &g) {
+    return artwork::screenshotCount(g.title, isWiiUGame(g));
+}
+
+void cachedScreenshots(const ui::Game &g, const std::function<bool()> &proceed,
+                       const std::function<void(const std::string &)> &onPhoto) {
     auto check = [&]() { return (!proceed || proceed()) && online(); };
     ensureScreenshotIndex(check);
     const std::string key = safeScreenKey(g);
     const std::string nonePath = SCREENS + "/" + key + ".none_igdb";
     {
         std::lock_guard guard(screenCacheLock);
-        std::vector<std::string> cached;
+        bool anyCached = false;
         for (int i = 0; i < 10; i++) {
             std::string s = readText(SCREENS + "/" + key + "_" + std::to_string(i) + ".img");
             if (s.empty()) s = readText(SCREENS + "/" + key + "_" + std::to_string(i) + ".png");
             if (s.empty()) break;
-            cached.push_back(std::move(s));
+            anyCached = true;
+            if (onPhoto) onPhoto(s);
         }
-        if (!cached.empty()) return cached;
-        if (!readText(nonePath).empty()) return {};
+        if (anyCached) return;
+        if (!readText(nonePath).empty()) return;
     }
-    if (!check()) return {};
-    const bool isWiiU = g.cover.rfind("wiiu-", 0) == 0 || g.cover.rfind("idbe-", 0) == 0 ||
-                        (g.id.size() == 16 && g.id.rfind("000500", 0) == 0);
-    std::vector<std::string> fetched = artwork::fetchScreenshots(g.title, g.region, isWiiU, check);
-    if (!check()) return {};
+    if (!check()) return;
+    std::vector<std::string> fetched = artwork::fetchScreenshots(g.title, g.region, isWiiUGame(g), check, onPhoto);
+    if (!check()) return;
     {
         std::lock_guard guard(screenCacheLock);
         mkdir(SCREENS.c_str(), 0777);
@@ -533,7 +542,6 @@ std::vector<std::string> cachedScreenshots(const ui::Game &g, const std::functio
                 writeText(SCREENS + "/" + key + "_" + std::to_string(i) + ".img", fetched[i]);
         }
     }
-    return fetched;
 }
 
 std::string cachedCover(const std::string &id) {
@@ -1683,11 +1691,7 @@ ui::Result showWiiU() {
         static std::map<std::string, uint64_t> sizeCache;
         auto readSizeFor = [&](const std::string &tid) -> uint64_t {
             if (auto it = sizeCache.find(tid); it != sizeCache.end()) return it->second;
-            uint64_t sz = 0;
-            // Allow B to cancel so a slow/stalled metadata read can never freeze the user on this screen.
-            ui::work("Reading game size", [&] { sz = nus::fetchSize(tid, [] { return !ui::cancelled(); }); }, "Back");
-            if (sz > 0) sizeCache[tid] = sz;
-            return sz;
+            return 0; // open the game page instantly without a blocking metadata screen
         };
         uint64_t sizeNow = readSizeFor(variants[chosen].titleId);
         while (ui::running()) {
@@ -1970,6 +1974,11 @@ ui::Result showGames() {
         std::vector<archive::Disc> variants = catalog.variants(games[r.index].key);
         if (variants.empty()) continue;
         int chosen = 0;
+        const std::string recKey = archive::recommendedControllerFor(variants[0].gameId);
+        int recMode = -1;
+        for (size_t i = 0; i < MODES.size(); i++)
+            if (!recKey.empty() && MODES[i].key == recKey) recMode = (int) i;
+        int gameMode = recMode >= 0 ? recMode : mode;
         // No longer shown on the game page (SD free pill was removed); checked right before Wii downloads instead.
         const uint64_t sdFreeNow = 0;
         while (ui::running()) {
@@ -1977,7 +1986,7 @@ ui::Result showGames() {
             ui::Game g{d.key, d.gameId, d.cleanTitle, d.genre, "", d.size, d.region};
             const std::string variantLabel = variants.size() > 1 ? d.variantLabel(chosen == 0) : "";
             const auto queued = [id = "wii:" + d.key] { return downloadState(id); };
-            const ui::GamePageResult gp = ui::gamePage(g, modeNames, mode, library.favorites.count(d.gameId),
+            const ui::GamePageResult gp = ui::gamePage(g, modeNames, gameMode, library.favorites.count(d.gameId),
                                                        library.installed.count(d.gameId), sdFreeNow, "",
                                                        archive::synopsisFor(d.gameId), true, variantLabel, queued);
             if (gp.favoriteToggled) {
@@ -1987,7 +1996,7 @@ ui::Result showGames() {
                 continue;
             }
             if (gp.queueToggled) {
-                QueueItem q{false, d.key, d.cleanTitle, MODES[mode].key, d.region, d.genre, "", "", d.gameId};
+                QueueItem q{false, d.key, d.cleanTitle, MODES[gameMode].key, d.region, d.genre, "", "", d.gameId};
                 q.disc = d;
                 q.ready = true;
                 if (gp.wasQueued) {
@@ -2006,10 +2015,15 @@ ui::Result showGames() {
             }
             if (gp.modePickerRequested) {
                 std::vector<ui::Choice> choices;
-                for (auto &m : modeNames) choices.push_back({m});
-                const int pick = ui::list("Controller mode", choices, mode).index;
+                for (size_t i = 0; i < modeNames.size(); i++) {
+                    std::string lbl = modeNames[i];
+                    if ((int) i == recMode) lbl += "  (Recommended)";
+                    choices.push_back({lbl});
+                }
+                const int pick = ui::list("Controller mode", choices, gameMode).index;
                 if (pick >= 0) {
-                    defaultMode = MODES[mode = pick].key;
+                    gameMode = mode = pick;
+                    defaultMode = MODES[pick].key;
                     trySaveSettings();
                 }
                 continue;
@@ -2265,9 +2279,7 @@ void editWiiUFilters() {
             return {label, detail, -1, on ? ui::Choice::Good : ui::Choice::Normal, on ? 1 : 0};
         };
         const int pick = ui::list("Wii U filters",
-                                  {row(wiiuLibrary.hideDemos, "Hide demos & previews",
-                                       "Demos, trials, betas, promos and event previews."),
-                                   row(wiiuLibrary.hideApps, "Hide apps",
+                                  {row(wiiuLibrary.hideApps, "Hide apps",
                                        "Streaming, media and utility apps."),
                                    row(wiiuLibrary.hideVC, "Hide Virtual Console",
                                        "NES, SNES, N64, GBA, TG-16, DS and Wii VC.")},
@@ -2275,9 +2287,8 @@ void editWiiUFilters() {
                              .index;
         if (pick < 0) break;
         at = pick;
-        if (pick == 0) wiiuLibrary.hideDemos = !wiiuLibrary.hideDemos;
-        else if (pick == 1) wiiuLibrary.hideApps = !wiiuLibrary.hideApps;
-        else if (pick == 2) wiiuLibrary.hideVC = !wiiuLibrary.hideVC;
+        if (pick == 0) wiiuLibrary.hideApps = !wiiuLibrary.hideApps;
+        else if (pick == 1) wiiuLibrary.hideVC = !wiiuLibrary.hideVC;
         trySaveSettings();
     }
 }
@@ -2338,41 +2349,16 @@ void editDownloadsSettings() {
 
 void runFirstRunWarmup(bool force = false);
 
-void editWiiFilters() {
-    int at = 0;
-    while (ui::running()) {
-        auto row = [](bool on, const std::string &label, const std::string &detail) -> ui::Choice {
-            return {label, detail, -1, on ? ui::Choice::Good : ui::Choice::Normal, on ? 1 : 0};
-        };
-        const int pick = ui::list("Wii filters",
-                                  {row(account.hideNonRetail, "Hide demos & prototypes",
-                                       "Demos, kiosks, samples and prototypes.")},
-                                  at)
-                             .index;
-        if (pick < 0) break;
-        at = pick;
-        if (pick == 0) {
-            account.hideNonRetail = !account.hideNonRetail;
-            saveAccount();
-            if (catalog.loaded())
-                attempt("Games", [&] { ui::work("Games", [&] { catalog.load(account.hideNonRetail, [] { return !ui::cancelled(); }); }); });
-        }
-    }
-}
-
 void editLibrarySettings() {
     int at = 0;
     while (ui::running()) {
-        std::string wiiSummary;
-        if (account.hideNonRetail) wiiSummary += "demos";
         std::string wiiuSummary;
-        if (wiiuLibrary.hideDemos) wiiuSummary += "demos";
-        if (wiiuLibrary.hideApps) wiiuSummary += (wiiuSummary.empty() ? "" : ", ") + std::string("apps");
+        if (wiiuLibrary.hideApps) wiiuSummary += "apps";
         if (wiiuLibrary.hideVC) wiiuSummary += (wiiuSummary.empty() ? "" : ", ") + std::string("VC");
         auto tick = [](bool on, const std::string &label, const std::string &detail) -> ui::Choice {
             return {label, detail, -1, on ? ui::Choice::Good : ui::Choice::Normal, on ? 1 : 0};
         };
-        enum Action { HideInstalled, CountAllRegions, WiiFilters, WiiUFilters };
+        enum Action { HideInstalled, CountAllRegions, WiiUFilters };
         std::vector<ui::Choice> choices;
         std::vector<Action> actions;
         choices.push_back(tick(library.hideInstalled, "Hide installed games", "Applies to Wii and Wii U browse tabs."));
@@ -2384,8 +2370,6 @@ void editLibrarySettings() {
             choices.push_back(std::move(sub));
             actions.push_back(CountAllRegions);
         }
-        choices.push_back({"Wii filters", wiiSummary.empty() ? "Showing all categories" : "Hiding: " + wiiSummary});
-        actions.push_back(WiiFilters);
         choices.push_back({"Wii U filters",
                            wiiuSummary.empty() ? "Showing all categories" : "Hiding: " + wiiuSummary});
         actions.push_back(WiiUFilters);
@@ -2402,9 +2386,6 @@ void editLibrarySettings() {
             installedAnyRegion = !installedAnyRegion;
             trySaveSettings();
             break;
-        case WiiFilters:
-            editWiiFilters();
-            break;
         case WiiUFilters:
             editWiiUFilters();
             break;
@@ -2419,8 +2400,6 @@ ui::Result showSettings() {
         const std::string dlDetail = std::string("Install: ") + target + "  ·  Temp: " + downloadLocationName(downloadLocation);
         std::string filterDetail;
         if (library.hideInstalled) filterDetail += "installed";
-        if (account.hideNonRetail) filterDetail += (filterDetail.empty() ? "" : ", ") + std::string("Wii demos");
-        if (wiiuLibrary.hideDemos) filterDetail += (filterDetail.empty() ? "" : ", ") + std::string("Wii U demos");
         if (wiiuLibrary.hideApps) filterDetail += (filterDetail.empty() ? "" : ", ") + std::string("apps");
         if (wiiuLibrary.hideVC) filterDetail += (filterDetail.empty() ? "" : ", ") + std::string("VC");
 
@@ -2613,6 +2592,7 @@ int main() {
     checkLastQuit();
     ui::setCoverSource(cachedCover);
     ui::setScreenshotSource(cachedScreenshots);
+    ui::setScreenshotCountSource(cachedScreenshotCount);
     ui::setShutdownToggle(&shutdownWhenDone, trySaveSettings);
     {
         // Trim stale covers at most once a day so startup stays fast as the cache grows.
@@ -2631,6 +2611,7 @@ int main() {
         // Minimalist launch screen: preloads catalogs, installed games, and the first page of box art
         // behind a smooth fluid bar (no noisy "1/36" text). Remaining covers load quietly afterwards.
         ui::launchScreen("Preparing library", [&] {
+            ensureScreenshotIndex({});
             ui::report("", 4, 100);
             if (baseFolder.empty()) autoPickBase(true); // a lone official Wii VC title is used without asking
             // No usable base yet? Fetch an official one from Nintendo in the background so the first Wii install is

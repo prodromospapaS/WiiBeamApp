@@ -18,9 +18,12 @@ std::string fetchIconWiiU(const std::string &titleId, const std::function<bool()
 bool loadScreenshotIndex(const std::string &jsonText);
 // True once a non-empty screenshot index has been loaded.
 bool hasScreenshotIndex();
-// Gameplay screenshots from the IGDB index (fast JPGs). Returns image blobs (empty if unavailable).
+// Fast 0 ms count lookup from the loaded index (capped at 6, matching fetchScreenshots).
+int screenshotCount(const std::string &title, bool isWiiU);
+// Gameplay screenshots from the IGDB index (fast JPGs). Calls `onPhoto` as each photo arrives (if provided).
 std::vector<std::string> fetchScreenshots(const std::string &title, const std::string &region, bool isWiiU,
-                                          const std::function<bool()> &proceed);
+                                          const std::function<bool()> &proceed,
+                                          const std::function<void(const std::string &)> &onPhoto = {});
 // Artwork made for Wii U channels. `cover` stays empty.
 Pictures fetch(const std::string &gameId, const std::function<bool()> &proceed);
 // Returns the files for the meta folder. Falls back to the cover, then to the title. Main thread only.
