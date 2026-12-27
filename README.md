@@ -14,8 +14,6 @@
   <img alt="Screenshots" src="https://img.shields.io/badge/screenshots-IGDB%20720p-9147FF">
 </p>
 
-> Looking for the Home Assistant converter? See [WiiBeamAppHAOS](https://github.com/prodromospapaS/WiiBeamAppHAOS).
-
 ---
 
 ## Screenshots
