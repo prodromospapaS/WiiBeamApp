@@ -3,8 +3,8 @@
 <h1 align="center">WiiBeam for Wii U</h1>
 
 <p align="center">
-  A standalone Wii U homebrew storefront &amp; installer.<br>
-  Browse, download, convert, and install Wii and Wii U games straight to the Wii U Menu — no PC required.
+  <strong>Your Wii and Wii U library, directly on your console.</strong><br>
+  Browse, preview, download, and install games straight to the Wii U Menu — no PC, no extra servers, no hassle.
 </p>
 
 <p align="center">
@@ -16,7 +16,7 @@
 
 ---
 
-## Screenshots
+## See it in action
 
 | Wii Catalog | Wii U Catalog |
 | :---: | :---: |
@@ -30,15 +30,22 @@
 
 ---
 
-## Features
+## Why WiiBeam?
 
-- Browse both Wii (Archive.org Redump) and Wii U (Nintendo's CDN) libraries in one app, sorted A–Z with search, region, and genre filters plus favorites.
-- View 720p gameplay screenshots from IGDB right on the game page. Switch between **Details** and **Photos** with **ZL / ZR**, and open any image fullscreen with **L / R** to step through.
-- Wii games automatically recommend the right controller setup (Classic Controller, sideways Wii Remote, or real Wii Remotes) using GameTDB's input data, and you can still pick any mode manually.
-- Demos, event previews, and multiple regional versions are tucked under each full game's **Version** selector instead of cluttering the grid.
-- Downloads run in the background so you can keep browsing. You can toggle auto-shutdown from the Downloads screen (**+**) or turn off only the GamePad screen (**X**) while the TV keeps showing progress.
-- Games over 4 GB are split into FAT32-safe parts automatically on the SD card, and everything installs directly to USB storage or console memory.
-- No API keys, logins, or console keys are bundled with the app (see [SECURITY.md](SECURITY.md)).
+**One storefront for both generations.**  
+Switch seamlessly between Wii (Archive.org Redump) and Wii U (Nintendo's CDN) catalogs in a fast, controller-first interface built for your TV and GamePad.
+
+**See the game before you download.**  
+Every matching title opens with crisp 720p IGDB gameplay screenshots right next to its details. Flip between **Details** and **Photos** with **ZL / ZR**, or open any shot fullscreen.
+
+**Smart defaults, zero guesswork.**  
+Wii games automatically highlight the best controller mode for each title (Classic Controller, sideways Wii Remote, or real Wii Remotes) using GameTDB metadata. Regional releases, demos, and event previews are tucked neatly under **Version**, keeping your grid clean and strictly A–Z.
+
+**Built for real console sessions.**  
+Queue downloads in the background while you keep browsing. Turn on auto-shutdown when finished (**+**), or press **X** to turn off just the GamePad screen while your TV keeps showing live progress. Games over 4 GB split cleanly for FAT32 SD cards and install directly to USB storage or console memory.
+
+**Private by design.**  
+No API keys, no personal accounts, and no console keys are ever bundled with WiiBeam. Read how it stays clean in [SECURITY.md](SECURITY.md).
 
 ---
 
