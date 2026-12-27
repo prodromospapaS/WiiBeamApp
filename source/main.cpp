@@ -963,18 +963,6 @@ static const BaseTitle BASE_TITLES[] = {
     {"00050000101B0700", "Rhythm Heaven Fever (USA)"},
 };
 
-bool downloadAutoBase(bool silent = false, bool *stopped = nullptr) {
-    for (const auto &b : BASE_TITLES) {
-        bool st = false;
-        if (downloadBase(b.tid, b.name, silent, &st)) return true;
-        if (st) { // the user pressed Stop — abort rather than start downloading the next base
-            if (stopped) *stopped = true;
-            return false;
-        }
-    }
-    return false;
-}
-
 // A base is usable when it points at real firmware and is not an injected (00050002) title.
 bool haveUsableBase() {
     return !baseFolder.empty() && baseFolder.find("/00050002/") == std::string::npos &&
