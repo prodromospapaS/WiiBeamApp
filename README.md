@@ -71,6 +71,8 @@ No API keys, no personal accounts, and no console keys are ever bundled with Wii
 4. On first run, choose your default **Install target** (`USB storage`, `Console memory`, or `Ask each time`).
 5. Browse the **Wii** or **Wii U** tab, switch between **Details** and **Photos**, select a game, and press **Download**.
 
+> **Tip:** Signing in with a free Archive.org account under **Settings → Archive.org account** can improve download speeds for Wii games (and unlocks collections that require sign-in). Credentials stay on your SD card and are sent only to Archive.org.
+
 ### Key Controls
 
 | Screen | Controls |
