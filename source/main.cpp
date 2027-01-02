@@ -34,7 +34,7 @@
 #endif
 
 namespace {
-const std::string APP_VERSION = "0.7.4";
+const std::string APP_VERSION = "0.7.5";
 const std::string SD = "fs:/vol/external01/", FOLDER = "wiibeam", HOME = SD + FOLDER;
 const std::string COVERS = HOME + "/covers", SCREENS = HOME + "/screens", PACKAGES = FOLDER + "/install", OWN_BASE = HOME + "/base";
 const std::string DOWNLOADS = HOME + "/downloads";
@@ -734,12 +734,15 @@ void stopWarmup();
 void stopInstalledScan();
 void stopSpaceCheck();
 void stopBasePrefetch();
+void stopUpdateCheck();
+bool promptUpdateBeforeDownload();
 
 void shutdownApp(bool powerOff) {
     // Quitting. The system waits for the screen to be handed back (ProcUIShutdown, done by SDL_Quit inside
     // ui::shutdown), and the Wii U Menu cannot return until this process ends. So the screen goes first, and no
     // step may wait without a time limit. Each step is logged so a stuck quit shows where on the next launch.
     exitLog("start", true);
+    stopUpdateCheck();
     stopWarmup();
     stopInstalledScan();
     stopSpaceCheck();
@@ -1605,8 +1608,8 @@ ui::Result showWiiU() {
                             selected.genre, selected.art,     selected.titleKey, ""};
                 if (gp.wasQueued) {
                     dropDownload(q.id(), q.name);
-                } else if (uint64_t needed = 0; prepareWiiU(q, sizeNow, needed)) {
-                    addDownload(q, needed);
+                } else if (!promptUpdateBeforeDownload()) {
+                    if (uint64_t needed = 0; prepareWiiU(q, sizeNow, needed)) addDownload(q, needed);
                 }
                 continue;
             }
@@ -1894,8 +1897,8 @@ ui::Result showGames() {
                 q.ready = true;
                 if (gp.wasQueued) {
                     dropDownload(q.id(), q.name);
-                } else if (uint64_t needed = 0; prepareWii(q, needed)) {
-                    addDownload(q, needed);
+                } else if (!promptUpdateBeforeDownload()) {
+                    if (uint64_t needed = 0; prepareWii(q, needed)) addDownload(q, needed);
                 }
                 continue;
             }
@@ -2075,6 +2078,8 @@ void dropDownload(const std::string &id, const std::string &name) {
     saveQueue();
 }
 
+void maybeShowUpdateNotification();
+
 // Runs on the UI thread every frame: applies what the engine finished.
 void downloadsFrame() {
     finishSpaceChecks();
@@ -2082,6 +2087,7 @@ void downloadsFrame() {
         std::lock_guard guard(baseLock);
         adoptPrefetchedBase();
     }
+    maybeShowUpdateNotification();
     std::vector<std::pair<bool, std::string>> installed;
     int count = 0;
     {
@@ -2277,31 +2283,62 @@ void editLibrarySettings() {
     }
 }
 
-void checkForUpdates() {
-    if (!downloadsIdle()) return;
-    updater::Release rel;
-    if (!attempt("Check for updates", [&] {
-            ui::work("Checking for updates", [&] {
-                ui::report("Contacting GitHub Releases...", 0, 0);
-                rel = updater::checkLatest([] { return !ui::cancelled(); });
-            }, "Cancel");
-        }))
-        return;
+std::mutex updateLock;
+std::optional<updater::Release> availableUpdate;
+std::atomic<bool> updateNotifPending{false};
+std::atomic<bool> updateCheckStop{false};
+bool updateSkippedForDownloads = false;
+SDL_Thread *updateCheckThread = nullptr;
 
-    if (!updater::isNewer(rel.version, APP_VERSION)) {
-        ui::message("Up to date", "WiiBeam " + APP_VERSION + " is the latest version.");
-        return;
+std::optional<updater::Release> pendingUpdate() {
+    std::lock_guard guard(updateLock);
+    return availableUpdate;
+}
+
+void stopUpdateCheck() {
+    updateCheckStop = true;
+    if (updateCheckThread) {
+        SDL_WaitThread(updateCheckThread, nullptr);
+        updateCheckThread = nullptr;
     }
+}
 
-    std::string body = "A newer version of WiiBeam is available on GitHub.\n\n"
-                       "Current version: " + APP_VERSION + "\n"
-                       "Latest version: " + rel.version;
-    if (rel.size > 0) body += "  (" + sizeText(rel.size) + ")";
-    if (!rel.notes.empty()) body += "\n\n" + rel.notes;
-    body += "\n\nDownload and install this update now?";
+int updateCheckWorker(void *) {
+    background(26);
+    // Let the initial menu screen and visible covers settle first so startup never slows down.
+    for (int t = 0; t < 25 && !updateCheckStop && ui::running(); t++) SDL_Delay(100);
+    while (ui::coversBusy() && !updateCheckStop && ui::running()) SDL_Delay(150);
+    if (updateCheckStop || !ui::running()) return 0;
+    try {
+        updater::Release rel = updater::checkLatest([] { return !updateCheckStop && ui::running(); });
+        if (!updateCheckStop && updater::isNewer(rel.version, APP_VERSION)) {
+            {
+                std::lock_guard guard(updateLock);
+                availableUpdate = std::move(rel);
+            }
+            updateNotifPending = true;
+        }
+    } catch (...) {
+        // Silent on background check: offline or rate-limited never interrupts browsing.
+    }
+    return 0;
+}
 
-    if (!ui::confirm("Update available", body, "Update", "Later")) return;
+void startUpdateCheck() {
+    if (updateCheckThread) return;
+    updateCheckStop = false;
+    updateCheckThread = SDL_CreateThreadWithStackSize(updateCheckWorker, "update-chk", 256 * 1024, nullptr);
+}
 
+bool downloadsActive();
+
+bool installUpdate(const updater::Release &rel) {
+    if (downloadsActive()) {
+        ui::message("Cannot update right now",
+                    "WiiBeam cannot update while games are downloading or installing, because updating closes the app.\n\n"
+                    "Wait for your downloads to finish or cancel them in the Downloads tab, then check for updates again.");
+        return false;
+    }
     // Stop background workers before replacing the .wuhb on the SD card.
     stopWarmup();
     stopBasePrefetch();
@@ -2330,6 +2367,73 @@ void checkForUpdates() {
         shutdownApp(false);
         std::exit(0);
     }
+    return false;
+}
+
+void maybeShowUpdateNotification() {
+    if (!updateNotifPending.load() || downloadsActive()) return;
+    if (!updateNotifPending.exchange(false)) return;
+    const auto rel = pendingUpdate();
+    if (!rel) return;
+    std::string body = "WiiBeam " + rel->version + " is available on GitHub (current version: " + APP_VERSION + ").";
+    if (rel->size > 0) body += "  (" + sizeText(rel->size) + ")";
+    if (!rel->notes.empty()) body += "\n\n" + rel->notes;
+    body += "\n\nWould you like to update now?";
+    if (ui::confirm("Update available", body, "Update now", "Later")) installUpdate(*rel);
+}
+
+bool promptUpdateBeforeDownload() {
+    if (updateSkippedForDownloads || downloadsActive()) return false;
+    const auto rel = pendingUpdate();
+    if (!rel) return false;
+    const std::string body = "WiiBeam " + rel->version + " is available on GitHub (current version: " + APP_VERSION + ").\n\n"
+                             "Would you like to install the update before starting this download, or skip and download the game now?";
+    if (ui::confirm("Update available", body, "Install update", "Skip")) {
+        installUpdate(*rel);
+        return true; // if user cancelled the update, don't auto-start the download either
+    }
+    updateSkippedForDownloads = true;
+    return false;
+}
+
+void checkForUpdates() {
+    if (downloadsActive()) {
+        ui::message("Cannot update right now",
+                    "WiiBeam cannot update while games are downloading or installing, because updating closes the app.\n\n"
+                    "Wait for your downloads to finish or cancel them in the Downloads tab, then check for updates again.");
+        return;
+    }
+    updater::Release rel;
+    if (!attempt("Check for updates", [&] {
+            ui::work("Checking for updates", [&] {
+                ui::report("Contacting GitHub Releases...", 0, 0);
+                rel = updater::checkLatest([] { return !ui::cancelled(); });
+            }, "Cancel");
+        }))
+        return;
+
+    if (!updater::isNewer(rel.version, APP_VERSION)) {
+        {
+            std::lock_guard guard(updateLock);
+            availableUpdate.reset();
+        }
+        ui::message("Up to date", "WiiBeam " + APP_VERSION + " is the latest version.");
+        return;
+    }
+    {
+        std::lock_guard guard(updateLock);
+        availableUpdate = rel;
+    }
+
+    std::string body = "A newer version of WiiBeam is available on GitHub.\n\n"
+                       "Current version: " + APP_VERSION + "\n"
+                       "Latest version: " + rel.version;
+    if (rel.size > 0) body += "  (" + sizeText(rel.size) + ")";
+    if (!rel.notes.empty()) body += "\n\n" + rel.notes;
+    body += "\n\nDownload and install this update now?";
+
+    if (!ui::confirm("Update available", body, "Update now", "Later")) return;
+    installUpdate(rel);
 }
 
 ui::Result showSettings() {
@@ -2341,13 +2445,18 @@ ui::Result showSettings() {
         if (library.hideInstalled) filterDetail += "installed";
         if (wiiuLibrary.hideApps) filterDetail += (filterDetail.empty() ? "" : ", ") + std::string("apps");
         if (wiiuLibrary.hideVC) filterDetail += (filterDetail.empty() ? "" : ", ") + std::string("VC");
+        const auto upd = pendingUpdate();
+        const ui::Choice updateRow =
+            upd ? ui::Choice{"Check for updates",
+                             "Update available: v" + upd->version + "  ·  Current: " + APP_VERSION, -1, ui::Choice::Good}
+                : ui::Choice{"Check for updates", "Version " + APP_VERSION + "  ·  Update from GitHub releases"};
 
         const ui::Result r = ui::list(
             "",
             {{"Downloads & storage", dlDetail},
              {"Library & filters", filterDetail.empty() ? "Showing everything" : "Hiding: " + filterDetail},
              {"Archive.org account", account.signedIn() ? "Signed in as " + account.screenname : "Not signed in"},
-             {"Check for updates", "Version " + APP_VERSION + "  ·  Update from GitHub releases"}},
+             updateRow},
             at, ui::SettingsTab);
         at = r.focus;
         if (r.tab != ui::NoTab) return r;
@@ -2604,6 +2713,7 @@ int main() {
     // Start optional background work only after launchScreen completes so nothing competes with startup.
     if (ui::running() && !haveUsableBase()) startBasePrefetch();
     if (ui::running()) runFirstRunWarmup();
+    if (ui::running()) startUpdateCheck();
     ui::setFrameHook(downloadsFrame);
     for (int tab = ui::GamesTab; ui::running();) {
         startDownloadEngine(); // continues what an earlier session left unfinished
