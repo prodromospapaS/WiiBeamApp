@@ -9,6 +9,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
+#ifdef __WIIU__
+#include <coreinit/thread.h>
+#include <coreinit/time.h>
+#include <rpxloader/rpxloader.h>
+#endif
 
 namespace updater {
 namespace {
@@ -109,6 +114,21 @@ bool isNewer(const std::string &remote, const std::string &current) {
 }
 
 std::string wuhbPath() {
+#ifdef __WIIU__
+    if (RPXLoader_InitLibrary() == RPX_LOADER_RESULT_SUCCESS) {
+        char running[512]{};
+        const RPXLoaderStatus rs = RPXLoader_GetPathOfRunningExecutable(running, sizeof running);
+        RPXLoader_DeInitLibrary();
+        if (rs == RPX_LOADER_RESULT_SUCCESS && running[0] != '\0') {
+            std::string rel = running;
+            // RPXLoader returns a path relative to the SD card root (e.g. "wiiu/apps/wiibeam/wiibeam.wuhb").
+            if (rel.rfind("fs:/vol/external01/", 0) == 0) return rel;
+            if (rel.rfind("/vol/external01/", 0) == 0) return "fs:" + rel;
+            while (!rel.empty() && rel.front() == '/') rel.erase(0, 1);
+            return std::string(SD_ROOT) + "/" + rel;
+        }
+    }
+#endif
     const std::string nested = std::string(SD_ROOT) + "/wiiu/apps/wiibeam/wiibeam.wuhb";
     if (fileExists(nested)) return nested;
     const std::string flat = std::string(SD_ROOT) + "/wiiu/apps/wiibeam.wuhb";
@@ -118,8 +138,10 @@ std::string wuhbPath() {
 
 void cleanupOld() {
     for (const std::string &base :
-         {std::string(SD_ROOT) + "/wiiu/apps/wiibeam/wiibeam.wuhb", std::string(SD_ROOT) + "/wiiu/apps/wiibeam.wuhb"}) {
+         {wuhbPath(), std::string(SD_ROOT) + "/wiiu/apps/wiibeam/wiibeam.wuhb",
+          std::string(SD_ROOT) + "/wiiu/apps/wiibeam.wuhb"}) {
         remove((base + ".old").c_str());
+        remove((base + ".new").c_str());
         remove((base + ".new.part").c_str());
     }
 }
@@ -195,20 +217,47 @@ void downloadAndInstall(const Release &rel, const std::function<void(uint64_t do
         throw Error("The downloaded update file is incomplete or corrupted. Your current WiiBeam was not changed.");
     }
 
+#ifdef __WIIU__
+    // Unmount the currently running .wuhb bundle via Aroma's RPXLoader so CafeOS releases its file lock
+    // and allows replacing wiibeam.wuhb in place automatically.
+    bool rpxInited = (RPXLoader_InitLibrary() == RPX_LOADER_RESULT_SUCCESS);
+    if (rpxInited) {
+        RPXLoader_UnmountCurrentRunningBundle();
+        OSSleepTicks(OSMillisecondsToTicks(200));
+    }
+#endif
+
     remove(oldPath.c_str());
     const bool hadExisting = fileExists(target);
-    if (hadExisting && rename(target.c_str(), oldPath.c_str()) != 0) {
-        throw Error("The update was downloaded to " + tmpPath +
-                    ", but the running wiibeam.wuhb is locked by the system.\n\n"
-                    "Exit WiiBeam and rename wiibeam.wuhb.new to wiibeam.wuhb on your SD card.");
+    bool movedOld = false;
+    if (hadExisting) {
+        if (rename(target.c_str(), oldPath.c_str()) == 0) {
+            movedOld = true;
+        } else if (remove(target.c_str()) != 0) {
+#ifdef __WIIU__
+            if (rpxInited) RPXLoader_DeInitLibrary();
+#endif
+            throw Error("The update was downloaded to " + tmpPath +
+                        ", but the running wiibeam.wuhb could not be replaced.\n\n"
+                        "Exit WiiBeam and rename wiibeam.wuhb.new to wiibeam.wuhb on your SD card.");
+        }
+#ifdef __WIIU__
+        OSSleepTicks(OSMillisecondsToTicks(200));
+#endif
     }
     if (rename(tmpPath.c_str(), target.c_str()) != 0) {
-        if (hadExisting) rename(oldPath.c_str(), target.c_str());
+        if (movedOld) rename(oldPath.c_str(), target.c_str());
         remove(tmpPath.c_str());
+#ifdef __WIIU__
+        if (rpxInited) RPXLoader_DeInitLibrary();
+#endif
         throw Error("The update could not be moved into place. Your previous WiiBeam was kept.");
     }
-    // Best-effort cleanup of the backup; if Aroma still holds it open, cleanupOld() deletes it on next launch.
+    // Best-effort cleanup of the backup; if anything still holds it, cleanupOld() deletes it on next launch.
     remove(oldPath.c_str());
+#ifdef __WIIU__
+    if (rpxInited) RPXLoader_DeInitLibrary();
+#endif
 }
 
 } // namespace updater
