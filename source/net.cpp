@@ -623,11 +623,12 @@ bool downloadSingle(const std::string &url, const std::string &partPath, uint64_
 #ifdef __WIIU__
 // Parallel chunk downloader with strictly sequential SD writes. Fetches 2 MB ranges in parallel into a small RAM
 // window and writes them in order in 256 KB blocks — full Ethernet speed, zero seeks past EOF, clean byte-prefix resume.
-constexpr uint64_t WINDOW_CHUNK = 512 * 1024; // 512 KB chunks reduce head-of-line stalls and speed swings
-constexpr uint64_t WINDOW_SLOTS = 16;         // 16 slots = ~8 MB max RAM, plenty of buffer ahead of SD writes
+constexpr uint64_t WINDOW_CHUNK = 2 * 1024 * 1024; // 2 MB chunks let TCP ramp up and cut HTTP overhead 4x
+constexpr uint64_t WINDOW_SLOTS = 6;               // 6 slots = ~12 MB max RAM, plenty of buffer ahead of SD writes
 
 struct WindowDownload {
     std::string url;
+    std::string originalUrl;
     uint64_t baseOffset = 0;
     uint64_t total = 0;
     uint64_t numChunks = 0;
@@ -647,6 +648,44 @@ struct WindowDownload {
     std::atomic<bool> authNeeded{false};
     std::exception_ptr error;
 };
+
+size_t discardBody(char *, size_t, size_t n, void *) { return n; }
+
+int keepProbeGoing(void *self, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    const auto *proceed = static_cast<const std::function<bool()> *>(self);
+    return (!proceed || !(*proceed) || (*proceed)()) ? 0 : 1;
+}
+
+// Resolves Archive.org's 302 redirect to the final storage node (ia*.us.archive.org) once before spawning
+// workers, so each 2 MB chunk reuses a persistent keep-alive connection instead of chasing a 302 every time.
+std::string resolveRedirectUrl(const std::string &url, const std::vector<std::string> &headers,
+                               const std::function<bool()> &proceed) {
+    CURL *c = curl_easy_init();
+    if (!c) return url;
+    std::string resolved = url;
+    try {
+        applyCommon(c);
+        Headers hdrs = makeHeaders(headers);
+        if (hdrs) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs.get());
+        curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(c, CURLOPT_RANGE, "0-0");
+        curl_easy_setopt(c, CURLOPT_TIMEOUT, 15L);
+        curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +discardBody);
+        curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(c, CURLOPT_XFERINFODATA, const_cast<std::function<bool()> *>(&proceed));
+        curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, +keepProbeGoing);
+        const CURLcode e = curl_easy_perform(c);
+        long status = 0;
+        curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+        const bool html = looksLikeLoginPage(c);
+        char *eff = nullptr;
+        curl_easy_getinfo(c, CURLINFO_EFFECTIVE_URL, &eff);
+        if (e == CURLE_OK && (status == 206 || status == 200) && !html && eff && eff[0]) resolved = eff;
+    } catch (...) {
+    }
+    curl_easy_cleanup(c);
+    return resolved;
+}
 
 struct ChunkTarget {
     WindowDownload *wd;
@@ -702,6 +741,22 @@ void runWindowWorker(WindowDownload *wd) {
             return;
         }
         Headers hdrs = makeHeaders(*wd->headers);
+        std::string activeUrl = wd->url;
+        auto configure = [&](const std::string &targetUrl) {
+            curl_easy_reset(c);
+            applyCommon(c);
+            curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 256L * 1024L);
+            if (hdrs) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs.get());
+            curl_easy_setopt(c, CURLOPT_URL, targetUrl.c_str());
+            // Hard cap per 2 MB chunk so a trickle stream can never deadlock the sliding window.
+            curl_easy_setopt(c, CURLOPT_TIMEOUT, 90L);
+            curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
+            curl_easy_setopt(c, CURLOPT_XFERINFODATA, wd);
+            curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, +keepWindowGoing);
+            curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +toWindowChunk);
+        };
+        configure(activeUrl);
+
         while (true) {
             uint64_t idx = 0;
             {
@@ -723,34 +778,26 @@ void runWindowWorker(WindowDownload *wd) {
             for (int attempt = 0; attempt < 4; attempt++) {
                 if (wd->stop || !(*wd->proceed)()) break;
                 buf.clear();
-                curl_easy_reset(c);
-                try {
-                    applyCommon(c);
-                } catch (...) {
-                    std::lock_guard guard(wd->lock);
-                    if (!wd->error) wd->error = std::current_exception();
-                    wd->stop = true;
-                    wd->cv.notify_all();
-                    break;
-                }
-                if (hdrs) curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdrs.get());
-                curl_easy_setopt(c, CURLOPT_URL, wd->url.c_str());
-                // Hard cap per 512 KB chunk so a trickle stream can never deadlock the sliding window.
-                curl_easy_setopt(c, CURLOPT_TIMEOUT, 45L);
-                curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
-                curl_easy_setopt(c, CURLOPT_XFERINFODATA, wd);
-                curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, +keepWindowGoing);
                 std::string range = std::to_string(start) + "-" + std::to_string(end);
                 curl_easy_setopt(c, CURLOPT_RANGE, range.c_str());
                 ChunkTarget target{wd, &buf, expected, 0};
                 curl_easy_setopt(c, CURLOPT_WRITEDATA, &target);
-                curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +toWindowChunk);
                 CURLcode e = curl_easy_perform(c);
                 long status = 0;
                 curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
                 bool html = looksLikeLoginPage(c);
 
                 if (status == 401 || status == 403 || (status == 200 && html)) {
+                    // If a resolved redirect URL expired mid-download, fall back to the original URL once.
+                    if (activeUrl != wd->originalUrl) {
+                        activeUrl = wd->originalUrl;
+                        configure(activeUrl);
+                        if (target.added > 0) {
+                            std::lock_guard guard(wd->lock);
+                            wd->received = wd->received > target.added ? wd->received - target.added : 0;
+                        }
+                        continue;
+                    }
                     wd->authNeeded = true;
                     wd->stop = true;
                     wd->cv.notify_all();
@@ -771,6 +818,8 @@ void runWindowWorker(WindowDownload *wd) {
                     std::lock_guard guard(wd->lock);
                     wd->received = wd->received > target.added ? wd->received - target.added : 0;
                 }
+                // Reconfigure on transport error to drop a stale socket and retry cleanly.
+                configure(activeUrl);
                 std::this_thread::sleep_for(std::chrono::milliseconds(400 * (attempt + 1)));
             }
 
@@ -817,7 +866,8 @@ bool downloadParallelSequential(const std::string &url, const std::string &partP
         throw Error(std::string("The SD card could not be written (") + strerror(writer.lastErr) + ").");
 
     WindowDownload wd;
-    wd.url = url;
+    wd.originalUrl = url;
+    wd.url = resolveRedirectUrl(url, headers, proceed);
     wd.baseOffset = resume;
     wd.total = size;
     wd.numChunks = (size - resume + WINDOW_CHUNK - 1) / WINDOW_CHUNK;
