@@ -158,5 +158,6 @@ void setFrameHook(std::function<void()> hook);
 void setQueueCount(size_t count);
 void setArtworkProgress(int done, int total); // 0,0 hides the slim top progress bar
 bool workActive();                            // true while ui::work() is running a foreground task
+bool coversBusy();                            // true while visible covers are queued for decoding
 void setShutdownToggle(bool *flag, std::function<void()> onChange = nullptr);
 } // namespace ui

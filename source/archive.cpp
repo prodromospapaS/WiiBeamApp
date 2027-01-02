@@ -42,7 +42,7 @@ std::map<std::string, std::string> genreById;         // id -> genre
 std::map<std::string, std::string> descById;          // id -> synopsis
 std::map<std::string, std::string> controllerById;    // id -> recommended MODES key
 std::map<std::string, std::vector<std::string>> byNorm; // normalized title -> ids
-bool dataLoaded = false;
+std::once_flag dataOnce;
 
 std::string lower(std::string s) {
     for (char &c : s)
@@ -334,55 +334,55 @@ std::string Disc::variantLabel(bool recommended) const {
 }
 
 void initData() {
-    if (dataLoaded) return;
-    dataLoaded = true;
-    for (const auto &line : [] {
-             std::vector<std::string> out;
-             std::string text = readFile("/vol/content/titles.txt");
-             for (size_t at = 0; at < text.size();) {
-                 size_t end = std::min(text.find('\n', at), text.size());
-                 std::string l = text.substr(at, end - at);
-                 if (!l.empty() && l.back() == '\r') l.pop_back();
-                 if (!l.empty()) out.push_back(l);
-                 at = end + 1;
-             }
-             return out;
-         }()) {
-        size_t at = line.find(" = ");
-        if (at == std::string::npos) continue;
-        std::string id = line.substr(0, at), title = line.substr(at + 3);
-        if (id.size() == 6) byNorm[norm(title)].push_back(id);
-    }
-    try {
-        json::Value root = json::parse(readFile("/vol/content/genres.json"));
-        if (root.isObject())
-            for (const auto &kv : root.object) genreById[kv.first] = kv.second.asString();
-    } catch (const Error &) {
-    }
-    try {
-        std::string text = readFile("/vol/content/wii-descs.txt");
-        for (size_t at = 0; at < text.size();) {
-            size_t end = std::min(text.find('\n', at), text.size());
-            std::string l = text.substr(at, end - at);
-            at = end + 1;
-            if (l.empty() || l[0] == '#') continue;
-            size_t tab = l.find('\t');
-            if (tab == 6) descById[l.substr(0, 6)] = l.substr(tab + 1);
+    std::call_once(dataOnce, [] {
+        for (const auto &line : [] {
+                 std::vector<std::string> out;
+                 std::string text = readFile("/vol/content/titles.txt");
+                 for (size_t at = 0; at < text.size();) {
+                     size_t end = std::min(text.find('\n', at), text.size());
+                     std::string l = text.substr(at, end - at);
+                     if (!l.empty() && l.back() == '\r') l.pop_back();
+                     if (!l.empty()) out.push_back(l);
+                     at = end + 1;
+                 }
+                 return out;
+             }()) {
+            size_t at = line.find(" = ");
+            if (at == std::string::npos) continue;
+            std::string id = line.substr(0, at), title = line.substr(at + 3);
+            if (id.size() == 6) byNorm[norm(title)].push_back(id);
         }
-    } catch (const Error &) {
-    }
-    try {
-        std::string text = readFile("/vol/content/wii-controllers.txt");
-        for (size_t at = 0; at < text.size();) {
-            size_t end = std::min(text.find('\n', at), text.size());
-            std::string l = trim(text.substr(at, end - at));
-            at = end + 1;
-            if (l.empty() || l[0] == '#') continue;
-            size_t tab = l.find('\t');
-            if (tab == 6) controllerById[l.substr(0, 6)] = l.substr(tab + 1);
+        try {
+            json::Value root = json::parse(readFile("/vol/content/genres.json"));
+            if (root.isObject())
+                for (const auto &kv : root.object) genreById[kv.first] = kv.second.asString();
+        } catch (const Error &) {
         }
-    } catch (const Error &) {
-    }
+        try {
+            std::string text = readFile("/vol/content/wii-descs.txt");
+            for (size_t at = 0; at < text.size();) {
+                size_t end = std::min(text.find('\n', at), text.size());
+                std::string l = text.substr(at, end - at);
+                at = end + 1;
+                if (l.empty() || l[0] == '#') continue;
+                size_t tab = l.find('\t');
+                if (tab == 6) descById[l.substr(0, 6)] = l.substr(tab + 1);
+            }
+        } catch (const Error &) {
+        }
+        try {
+            std::string text = readFile("/vol/content/wii-controllers.txt");
+            for (size_t at = 0; at < text.size();) {
+                size_t end = std::min(text.find('\n', at), text.size());
+                std::string l = trim(text.substr(at, end - at));
+                at = end + 1;
+                if (l.empty() || l[0] == '#') continue;
+                size_t tab = l.find('\t');
+                if (tab == 6) controllerById[l.substr(0, 6)] = l.substr(tab + 1);
+            }
+        } catch (const Error &) {
+        }
+    });
 }
 
 // -- Catalog ------------------------------------------------------------------
@@ -398,9 +398,9 @@ void Catalog::build(const std::vector<Disc> &all) {
         if (buckets.find(gkey) == buckets.end()) order.push_back(gkey);
         buckets[gkey].push_back(d);
     }
-    groups.clear();
-    primaryList.clear();
-    keyGroup.clear();
+    std::vector<std::vector<Disc>> nextGroups;
+    std::vector<Disc> nextPrimary;
+    std::map<std::string, int> nextKeyGroup;
     for (const auto &gk : order) {
         std::vector<Disc> bucket = buckets[gk];
         std::sort(bucket.begin(), bucket.end(), [](const Disc &a, const Disc &b) {
@@ -409,32 +409,35 @@ void Catalog::build(const std::vector<Disc> &all) {
             if (na != nb) return !na;
             return rankOf(a) > rankOf(b);
         });
-        int gi = (int) groups.size();
-        for (const auto &d : bucket) keyGroup[d.key] = gi;
-        primaryList.push_back(bucket.front());
-        groups.push_back(std::move(bucket));
+        int gi = (int) nextGroups.size();
+        for (const auto &d : bucket) nextKeyGroup[d.key] = gi;
+        nextPrimary.push_back(bucket.front());
+        nextGroups.push_back(std::move(bucket));
     }
-    std::sort(primaryList.begin(), primaryList.end(), [](const Disc &a, const Disc &b) {
+    std::sort(nextPrimary.begin(), nextPrimary.end(), [](const Disc &a, const Disc &b) {
         if (int c = strcasecmp(a.cleanTitle.c_str(), b.cleanTitle.c_str())) return c < 0;
         if (int c = strcasecmp(a.region.c_str(), b.region.c_str())) return c < 0;
         return strcasecmp(a.name.c_str(), b.name.c_str()) < 0;
     });
+    std::lock_guard guard(lock);
+    groups = std::move(nextGroups);
+    primaryList = std::move(nextPrimary);
+    keyGroup = std::move(nextKeyGroup);
 }
 
-const Disc *Catalog::get(const std::string &key) const {
+std::optional<Disc> Catalog::find(const std::string &key) const {
+    std::lock_guard guard(lock);
     auto it = keyGroup.find(key);
-    if (it == keyGroup.end()) return nullptr;
+    if (it == keyGroup.end()) return std::nullopt;
     for (const auto &d : groups[it->second])
-        if (d.key == key) return &d;
-    return nullptr;
+        if (d.key == key) return d;
+    return std::nullopt;
 }
 
 std::vector<Disc> Catalog::variants(const std::string &key) const {
+    std::lock_guard guard(lock);
     auto it = keyGroup.find(key);
-    if (it == keyGroup.end()) {
-        if (const Disc *d = get(key)) return {*d};
-        return {};
-    }
+    if (it == keyGroup.end()) return {};
     return groups[it->second];
 }
 
@@ -537,21 +540,27 @@ std::string recommendedControllerFor(const std::string &id) {
 }
 
 void Catalog::load(bool hideNonRetail, const std::function<bool()> &proceed, bool forceRefresh) {
+    std::lock_guard loadGuard(loadLock);
+    if (!forceRefresh && loaded()) return;
     initData();
     std::vector<RawEntry> entries;
     if (!forceRefresh) readCache(home, entries);
 
     if (entries.empty()) {
         std::string problem;
+        int consecutiveFailures = 0;
         for (const auto &item : DEFAULT_ITEMS) {
-            if (!proceed()) throw Stopped{};
+            if (proceed && !proceed()) throw Stopped{};
             try {
                 auto part = fetchItem(item, proceed);
                 entries.insert(entries.end(), part.begin(), part.end());
+                consecutiveFailures = 0;
             } catch (const Stopped &) {
                 throw;
             } catch (const std::exception &e) {
                 if (problem.empty()) problem = e.what();
+                // If offline, fail fast instead of stalling startup across all 6 Archive.org items.
+                if (entries.empty() && ++consecutiveFailures >= 2) break;
             }
         }
         if (entries.empty()) throw Error(problem.empty() ? "The Archive.org catalog could not be loaded." : problem);

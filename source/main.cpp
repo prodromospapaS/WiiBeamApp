@@ -7,10 +7,12 @@
 #include "nus.h"
 #include "pool.h"
 #include "ui.h"
+#include "updater.h"
 #include <SDL.h>
 #undef main
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
@@ -118,42 +120,51 @@ std::string joined(const std::set<std::string> &items) {
     return out;
 }
 
-// Small files are written on a thread of their own. The SD card can be slow while a download is writing to it, and the
-// screen must not wait for it. Only the newest text of each file is written.
+// Small files are written on a single persistent low-priority thread so the UI never waits on SD card writes
+// and never spawns/joins threads under a lock. Only the newest text of each file is written.
 std::mutex writeLock, writePendingLock; // writeLock is held during a write, and taken first
+std::condition_variable writeCv;
 std::map<std::string, std::optional<std::string>> writePending; // no text: a package folder to delete
 std::thread writeThread;
-bool writeRunning = false;
+bool writeStarted = false;
+bool writeStop = false;
 
 void writeLater(const std::string &path, const std::optional<std::string> &text) {
-    std::lock_guard guard(writePendingLock);
-    writePending[path] = text;
-    if (writeRunning) return;
-    writeRunning = true;
-    if (writeThread.joinable()) writeThread.join(); // it has already left its loop
-    writeThread = std::thread([] {
-        while (true) {
-            std::lock_guard writing(writeLock);
-            std::string path;
-            std::optional<std::string> text;
-            {
-                std::lock_guard guard(writePendingLock);
-                if (writePending.empty()) {
-                    writeRunning = false;
-                    return;
+    {
+        std::lock_guard guard(writePendingLock);
+        if (writeStop) return;
+        writePending[path] = text;
+        if (!writeStarted) {
+            writeStarted = true;
+            writeThread = std::thread([] {
+                background(24);
+                while (true) {
+                    std::string p;
+                    std::optional<std::string> t;
+                    {
+                        std::unique_lock guard(writePendingLock);
+                        writeCv.wait(guard, [] { return writeStop || !writePending.empty(); });
+                        if (writePending.empty()) {
+                            if (writeStop) return;
+                            continue;
+                        }
+                        p = writePending.begin()->first;
+                        t = std::move(writePending.begin()->second);
+                        writePending.erase(writePending.begin());
+                    }
+                    std::lock_guard writing(writeLock);
+                    // Skip if a newer writeNow() already superseded this pending entry.
+                    if (t) {
+                        writeText(p, *t);
+                    } else {
+                        unlink((p + ".txt").c_str()); // first, so a half-deleted package is never installed
+                        console::removeFolder(p);
+                    }
                 }
-                path = writePending.begin()->first;
-                text = std::move(writePending.begin()->second);
-                writePending.erase(writePending.begin());
-            }
-            if (text) {
-                writeText(path, *text);
-            } else {
-                unlink((path + ".txt").c_str()); // first, so a half-deleted package is never installed
-                console::removeFolder(path);
-            }
+            });
         }
-    });
+    }
+    writeCv.notify_one();
 }
 
 bool writeNow(const std::string &path, const std::string &text) {
@@ -167,7 +178,13 @@ bool writeNow(const std::string &path, const std::string &text) {
 
 // At exit, once nothing calls writeLater() any more.
 void finishWrites() {
+    {
+        std::lock_guard guard(writePendingLock);
+        writeStop = true;
+    }
+    writeCv.notify_all();
     if (writeThread.joinable()) writeThread.join();
+    writeStarted = false;
 }
 
 const char *downloadLocationName(int loc) {
@@ -429,17 +446,11 @@ void registerWiiUCoverFallback(const std::string &art, const std::string &titleI
     artToTitleId.try_emplace(art, titleId);
 }
 
-std::string readCachedCoverLocked(const std::string &filename) {
+std::string findCachedCoverPathLocked(const std::string &filename) {
     ensureCoverIndexLocked();
     const std::string shardedKey = coverShard(filename) + "/" + filename;
-    if (coverIndex.count(shardedKey)) {
-        std::string s = readText(COVERS + "/" + shardedKey);
-        if (!s.empty()) return s;
-    }
-    if (coverIndex.count(filename)) { // legacy flat file fallback
-        std::string s = readText(COVERS + "/" + filename);
-        if (!s.empty()) return s;
-    }
+    if (coverIndex.count(shardedKey)) return COVERS + "/" + shardedKey;
+    if (coverIndex.count(filename)) return COVERS + "/" + filename; // legacy flat file fallback
     return "";
 }
 
@@ -449,11 +460,19 @@ std::string readLocalCover(const std::string &id) {
     const bool isWiiU = id.rfind("wiiu-", 0) == 0;
     const std::string filePng = id + (isIdbe ? ".tga" : ".png");
     const std::string fileTga = id + ".tga";
-    std::lock_guard guard(coverCacheLock);
-    std::string cached = readCachedCoverLocked(filePng);
-    if (!cached.empty()) return cached;
-    if (isWiiU) {
-        cached = readCachedCoverLocked(fileTga);
+    std::string path1, path2;
+    {
+        std::lock_guard guard(coverCacheLock);
+        path1 = findCachedCoverPathLocked(filePng);
+        if (isWiiU) path2 = findCachedCoverPathLocked(fileTga);
+    }
+    // Perform SD card file reads outside coverCacheLock so cover workers never stall each other.
+    if (!path1.empty()) {
+        std::string cached = readText(path1);
+        if (!cached.empty()) return cached;
+    }
+    if (!path2.empty()) {
+        std::string cached = readText(path2);
         if (!cached.empty()) return cached;
     }
     return "";
@@ -574,9 +593,12 @@ std::string cachedCover(const std::string &id) {
     if (!data.empty()) {
         const std::string dir = coverShardDir(saveName);
         const std::string savePath = dir + "/" + saveName;
-        std::lock_guard guard(coverCacheLock);
+        // Write to SD card outside coverCacheLock so other cover threads don't block on FAT32 I/O.
         mkdir(dir.c_str(), 0777);
-        if (writeText(savePath, data)) coverIndex.insert(coverShard(saveName) + "/" + saveName);
+        if (writeText(savePath, data)) {
+            std::lock_guard guard(coverCacheLock);
+            coverIndex.insert(coverShard(saveName) + "/" + saveName);
+        }
     }
     return data;
 }
@@ -908,47 +930,60 @@ std::atomic<bool> basePrefetchStop{false};
 std::atomic<bool> basePrefetchRunning{false};
 std::atomic<bool> basePrefetchReady{false};
 std::atomic<int> prefetchedBaseIndex{-1};
-std::thread basePrefetchThread;
+SDL_Thread *basePrefetchThread = nullptr;
 
 void stopBasePrefetch() {
     basePrefetchStop = true;
-    if (basePrefetchThread.joinable()) basePrefetchThread.join();
+    if (basePrefetchThread) {
+        SDL_WaitThread(basePrefetchThread, nullptr);
+        basePrefetchThread = nullptr;
+    }
     basePrefetchRunning = false;
+}
+
+int basePrefetchWorker(void *) {
+    background(26); // below the artwork workers (24): the base is small and not urgent
+    try {
+        if (exists(OWN_BASE + "/code/fw.img") && exists(OWN_BASE + "/code/htk.bin")) {
+            basePrefetchReady = true; // a previous run already fetched it
+        } else {
+            // Let the initial menu screen settle and load its visible covers first.
+            for (int t = 0; t < 25 && !basePrefetchStop && ui::running(); t++) SDL_Delay(100);
+            while (ui::coversBusy() && !basePrefetchStop && ui::running()) SDL_Delay(150);
+            const console::Keys keys = console::keys();
+            for (size_t i = 0; i < sizeof(BASE_TITLES) / sizeof(BASE_TITLES[0]); i++) {
+                if (basePrefetchStop || !ui::running()) break;
+                console::removeFolder(OWN_BASE);
+                mkdir(HOME.c_str(), 0777);
+                mkdir(OWN_BASE.c_str(), 0777);
+                try {
+                    nus::fetchBase(nus::Entry{BASE_TITLES[i].tid, "", BASE_TITLES[i].name, "", ""}, OWN_BASE, keys.wiiu,
+                                   [](const std::string &, uint64_t, uint64_t) {},
+                                   [] { return !basePrefetchStop && ui::running(); });
+                    prefetchedBaseIndex = (int) i;
+                    basePrefetchReady = true;
+                    break;
+                } catch (...) {
+                    console::removeFolder(OWN_BASE);
+                    if (basePrefetchStop || !ui::running()) break; // stop/close: don't try the next one
+                }
+            }
+        }
+    } catch (...) {
+    }
+    basePrefetchRunning = false;
+    return 0;
 }
 
 void startBasePrefetch() {
     if (basePrefetchRunning.exchange(true)) return;
-    if (basePrefetchThread.joinable()) basePrefetchThread.join();
+    if (basePrefetchThread) {
+        SDL_WaitThread(basePrefetchThread, nullptr);
+        basePrefetchThread = nullptr;
+    }
     basePrefetchStop = false;
-    basePrefetchThread = std::thread([] {
-        background(26); // below the artwork workers (24): the base is small and not urgent
-        try {
-            if (exists(OWN_BASE + "/code/fw.img") && exists(OWN_BASE + "/code/htk.bin")) {
-                basePrefetchReady = true; // a previous run already fetched it
-            } else {
-                const console::Keys keys = console::keys();
-                for (size_t i = 0; i < sizeof(BASE_TITLES) / sizeof(BASE_TITLES[0]); i++) {
-                    if (basePrefetchStop || !ui::running()) break;
-                    console::removeFolder(OWN_BASE);
-                    mkdir(HOME.c_str(), 0777);
-                    mkdir(OWN_BASE.c_str(), 0777);
-                    try {
-                        nus::fetchBase(nus::Entry{BASE_TITLES[i].tid, "", BASE_TITLES[i].name, "", ""}, OWN_BASE, keys.wiiu,
-                                       [](const std::string &, uint64_t, uint64_t) {},
-                                       [] { return !basePrefetchStop && ui::running(); });
-                        prefetchedBaseIndex = (int) i;
-                        basePrefetchReady = true;
-                        break;
-                    } catch (...) {
-                        console::removeFolder(OWN_BASE);
-                        if (basePrefetchStop || !ui::running()) break; // stop/close: don't try the next one
-                    }
-                }
-            }
-        } catch (...) {
-        }
-        basePrefetchRunning = false;
-    });
+    basePrefetchThread = SDL_CreateThreadWithStackSize(basePrefetchWorker, "base", 256 * 1024, nullptr);
+    if (!basePrefetchThread) basePrefetchRunning = false;
 }
 
 // On the UI thread: take over a base the prefetch (or an earlier run) left in wiibeam/base. Returns true if a usable
@@ -1150,6 +1185,7 @@ void addDownload(const QueueItem &q, uint64_t needed) {
     if (spaceRunning.exchange(true)) return; // the answer on its way serves this game too
     if (spaceThread.joinable()) spaceThread.join();
     spaceThread = std::thread([] {
+        background(24);
         uint64_t free = UINT64_MAX, total = 0;
         if (!console::sdSpace(free, total)) free = UINT64_MAX;
         spaceFree = free;
@@ -1617,69 +1653,79 @@ std::vector<InstalledGroup> installedGroupsCache;
 std::vector<ui::Game> installedGamesCache;
 std::atomic<bool> installedLoaded{false};
 std::atomic<bool> installedScanning{false};
-std::thread installedThread;
+SDL_Thread *installedThread = nullptr;
 
 void stopInstalledScan() {
-    if (installedThread.joinable()) installedThread.join();
+    if (installedThread) {
+        SDL_WaitThread(installedThread, nullptr);
+        installedThread = nullptr;
+    }
+}
+
+int installedScanWorker(void *) {
+    background(20); // higher priority than artwork workers (24) so Installed finishes first
+    try {
+        const std::vector<console::Title> titles = console::installedTitles();
+        auto groups = groupInstalled(titles);
+
+        std::map<std::string, std::string> artById;
+        for (const auto &e : loadWiiUCatalog())
+            if (!e.art.empty()) {
+                artById[e.titleId] = e.art;
+                registerWiiUCoverFallback(e.art, e.titleId);
+            }
+        auto coverFor = [&](const console::Title &t) -> std::string {
+            if (isWiiTitle(t)) {
+                std::string id = archive::coverIdFor(t.name);
+                return id.empty() ? "" : id;
+            }
+            char tid[20];
+            snprintf(tid, sizeof tid, "%016llX", (unsigned long long) t.titleId);
+            auto it = artById.find(tid);
+            return it != artById.end() ? "wiiu-" + it->second : std::string("idbe-") + tid;
+        };
+
+        std::vector<ui::Game> games;
+        std::set<std::string> scanIds;
+        games.reserve(groups.size());
+        for (const auto &g : groups) {
+            ui::Game game;
+            char tid[20];
+            snprintf(tid, sizeof tid, "%016llX", (unsigned long long) g.base.titleId);
+            game.key = tid;
+            game.title = g.base.name;
+            game.genre = isWiiTitle(g.base) ? "Wii" : "Wii U";
+            game.cover = coverFor(g.base);
+            games.push_back(std::move(game));
+            // Record a browse id so the Wii/Wii U tabs can hide this title even though WiiBeam did not install it.
+            if (isWiiTitle(g.base)) {
+                std::string id = archive::coverIdFor(g.base.name);
+                if (!id.empty()) scanIds.insert(id);
+            } else
+                scanIds.insert(tid);
+        }
+        {
+            std::lock_guard guard(installedLock);
+            installedGroupsCache = std::move(groups);
+            installedGamesCache = std::move(games);
+            scanInstalledIds = std::move(scanIds);
+            installedLoaded = true;
+            installedDirty = false;
+        }
+    } catch (...) {
+    }
+    installedScanning = false;
+    return 0;
 }
 
 void startInstalledScan() {
     if (installedScanning.exchange(true)) return;
-    if (installedThread.joinable()) installedThread.join();
-    installedThread = std::thread([] {
-        background(20); // higher priority than artwork workers (24) so Installed finishes first
-        try {
-            const std::vector<console::Title> titles = console::installedTitles();
-            auto groups = groupInstalled(titles);
-
-            std::map<std::string, std::string> artById;
-            for (const auto &e : loadWiiUCatalog())
-                if (!e.art.empty()) {
-                    artById[e.titleId] = e.art;
-                    registerWiiUCoverFallback(e.art, e.titleId);
-                }
-            auto coverFor = [&](const console::Title &t) -> std::string {
-                if (isWiiTitle(t)) {
-                    std::string id = archive::coverIdFor(t.name);
-                    return id.empty() ? "" : id;
-                }
-                char tid[20];
-                snprintf(tid, sizeof tid, "%016llX", (unsigned long long) t.titleId);
-                auto it = artById.find(tid);
-                return it != artById.end() ? "wiiu-" + it->second : std::string("idbe-") + tid;
-            };
-
-            std::vector<ui::Game> games;
-            std::set<std::string> scanIds;
-            games.reserve(groups.size());
-            for (const auto &g : groups) {
-                ui::Game game;
-                char tid[20];
-                snprintf(tid, sizeof tid, "%016llX", (unsigned long long) g.base.titleId);
-                game.key = tid;
-                game.title = g.base.name;
-                game.genre = isWiiTitle(g.base) ? "Wii" : "Wii U";
-                game.cover = coverFor(g.base);
-                games.push_back(std::move(game));
-                // Record a browse id so the Wii/Wii U tabs can hide this title even though WiiBeam did not install it.
-                if (isWiiTitle(g.base)) {
-                    std::string id = archive::coverIdFor(g.base.name);
-                    if (!id.empty()) scanIds.insert(id);
-                } else
-                    scanIds.insert(tid);
-            }
-            {
-                std::lock_guard guard(installedLock);
-                installedGroupsCache = std::move(groups);
-                installedGamesCache = std::move(games);
-                scanInstalledIds = std::move(scanIds);
-                installedLoaded = true;
-                installedDirty = false;
-            }
-        } catch (...) {
-        }
-        installedScanning = false;
-    });
+    if (installedThread) {
+        SDL_WaitThread(installedThread, nullptr);
+        installedThread = nullptr;
+    }
+    installedThread = SDL_CreateThreadWithStackSize(installedScanWorker, "installed", 256 * 1024, nullptr);
+    if (!installedThread) installedScanning = false;
 }
 
 ui::Result showInstalled() {
@@ -1708,7 +1754,7 @@ ui::Result showInstalled() {
         auto load = [&] {
             installedDirty = true;
             startInstalledScan();
-            if (installedThread.joinable()) installedThread.join();
+            stopInstalledScan();
             std::lock_guard guard(installedLock);
             groups = installedGroupsCache;
             games = installedGamesCache;
@@ -1977,7 +2023,7 @@ void startDownloadEngine(bool loadCatalog) {
     bool any = false;
     for (auto &q : downloadQueue) {
         if (!q.isWiiU && !q.ready && catalog.loaded())
-            if (const archive::Disc *d = catalog.get(q.key)) q.disc = *d, q.ready = true;
+            if (const auto d = catalog.find(q.key)) q.disc = *d, q.ready = true;
         any |= q.isWiiU || q.ready;
     }
     if (engineAlive || engineStop || !any) return;
@@ -2231,6 +2277,61 @@ void editLibrarySettings() {
     }
 }
 
+void checkForUpdates() {
+    if (!downloadsIdle()) return;
+    updater::Release rel;
+    if (!attempt("Check for updates", [&] {
+            ui::work("Checking for updates", [&] {
+                ui::report("Contacting GitHub Releases...", 0, 0);
+                rel = updater::checkLatest([] { return !ui::cancelled(); });
+            }, "Cancel");
+        }))
+        return;
+
+    if (!updater::isNewer(rel.version, APP_VERSION)) {
+        ui::message("Up to date", "WiiBeam " + APP_VERSION + " is the latest version.");
+        return;
+    }
+
+    std::string body = "A newer version of WiiBeam is available on GitHub.\n\n"
+                       "Current version: " + APP_VERSION + "\n"
+                       "Latest version: " + rel.version;
+    if (rel.size > 0) body += "  (" + sizeText(rel.size) + ")";
+    if (!rel.notes.empty()) body += "\n\n" + rel.notes;
+    body += "\n\nDownload and install this update now?";
+
+    if (!ui::confirm("Update available", body, "Update", "Later")) return;
+
+    // Stop background workers before replacing the .wuhb on the SD card.
+    stopWarmup();
+    stopBasePrefetch();
+    stopInstalledScan();
+
+    bool updated = false;
+    attempt("Update failed", [&] {
+        ui::work("Updating WiiBeam", [&] {
+            ui::report("Downloading WiiBeam " + rel.version + "...", 0, rel.size);
+            updater::downloadAndInstall(
+                rel,
+                [&](uint64_t done, uint64_t total) {
+                    const std::string amt = total ? sizeText(done) + " / " + sizeText(total) : sizeText(done);
+                    ui::report("Downloading WiiBeam " + rel.version + "...\n" + amt, done, total);
+                },
+                [] { return !ui::cancelled(); });
+        }, "Cancel");
+        updated = true;
+    });
+
+    if (updated) {
+        ui::message("Update installed",
+                    "WiiBeam " + rel.version + " has been installed.\n\n"
+                    "WiiBeam will now close. Relaunch it from the Wii U Menu to use the new version.",
+                    "Exit");
+        shutdownApp(false);
+        std::exit(0);
+    }
+}
+
 ui::Result showSettings() {
     int at = 0;
     while (ui::running()) {
@@ -2246,7 +2347,7 @@ ui::Result showSettings() {
             {{"Downloads & storage", dlDetail},
              {"Library & filters", filterDetail.empty() ? "Showing everything" : "Hiding: " + filterDetail},
              {"Archive.org account", account.signedIn() ? "Signed in as " + account.screenname : "Not signed in"},
-             {"Version", APP_VERSION}},
+             {"Check for updates", "Version " + APP_VERSION + "  ·  Update from GitHub releases"}},
             at, ui::SettingsTab);
         at = r.focus;
         if (r.tab != ui::NoTab) return r;
@@ -2256,7 +2357,7 @@ ui::Result showSettings() {
         case 2:
             if (downloadsIdle()) accountSettings();
             break;
-        case 3: break;
+        case 3: checkForUpdates(); break;
         }
     }
     return {};
@@ -2269,13 +2370,100 @@ bool downloadsActive() {
     return engineAlive;
 }
 
-std::thread warmupThread;
+SDL_Thread *warmupThread = nullptr;
 
 void stopWarmup() {
     warmupStop = true;
-    if (warmupThread.joinable()) warmupThread.join();
+    if (warmupThread) {
+        SDL_WaitThread(warmupThread, nullptr);
+        warmupThread = nullptr;
+    }
     warmupRunning = false;
     ui::setArtworkProgress(0, 0);
+}
+
+int warmupWorker(void *) {
+    background(26);
+    const std::string warmedPath = HOME + "/.warmed";
+    try {
+        const auto &wiiu = loadWiiUCatalog();
+        for (const auto &e : wiiu)
+            if (!e.art.empty()) registerWiiUCoverFallback(e.art, e.titleId);
+
+        if (!warmupStop && ui::running() && !catalog.loaded()) {
+            try {
+                catalog.load(account.hideNonRetail, [] { return !warmupStop && ui::running(); });
+            } catch (...) {
+            }
+        }
+
+        std::unordered_set<std::string> seen;
+        std::vector<std::string> todo;
+        for (const auto &e : wiiu) {
+            const std::string key = !e.art.empty() ? "wiiu-" + e.art : "idbe-" + e.titleId;
+            if (seen.insert(key).second) todo.push_back(key);
+        }
+        if (catalog.loaded()) {
+            for (const auto &d : catalog.primary()) {
+                if (!d.gameId.empty() && seen.insert(d.gameId).second) todo.push_back(d.gameId);
+            }
+        }
+
+        std::vector<std::string> missing;
+        missing.reserve(todo.size());
+        {
+            std::lock_guard guard(coverCacheLock);
+            ensureCoverIndexLocked();
+            for (const auto &id : todo) {
+                const bool isIdbe = id.rfind("idbe-", 0) == 0;
+                const bool isWiiU = id.rfind("wiiu-", 0) == 0;
+                const std::string f1 = id + (isIdbe ? ".tga" : ".png");
+                const std::string f2 = id + ".tga";
+                const bool have = coverIndex.count(coverShard(f1) + "/" + f1) || coverIndex.count(f1) ||
+                                  (isWiiU && (coverIndex.count(coverShard(f2) + "/" + f2) || coverIndex.count(f2)));
+                if (!have) missing.push_back(id);
+            }
+        }
+
+        // Interleave GameTDB and Nintendo IDBE requests.
+        std::vector<std::string> idbeList, tdbList;
+        for (auto &m : missing) {
+            if (m.rfind("idbe-", 0) == 0) idbeList.push_back(std::move(m));
+            else tdbList.push_back(std::move(m));
+        }
+        missing.clear();
+        for (size_t i = 0; i < idbeList.size() || i < tdbList.size(); i++) {
+            if (i < tdbList.size()) missing.push_back(std::move(tdbList[i]));
+            if (i < idbeList.size()) missing.push_back(std::move(idbeList[i]));
+        }
+
+        const int total = (int) todo.size();
+        int doneCount = total - (int) missing.size();
+        ui::setArtworkProgress(doneCount, total);
+
+        // Give the visible screen's own cover threads a head start on launch.
+        for (int t = 0; t < 20 && !warmupStop && ui::running(); t++) SDL_Delay(100);
+
+        // Single gentle background worker: yields whenever visible covers, foreground work, or downloads are active
+        // so browsing the menu never freezes or saturates CafeOS sockets / FAT32 I/O.
+        for (size_t i = 0; i < missing.size() && !warmupStop && ui::running(); i++) {
+            while ((ui::workActive() || downloadsActive() || ui::coversBusy()) && !warmupStop && ui::running())
+                SDL_Delay(200);
+            if (warmupStop || !ui::running()) break;
+            try {
+                cachedCover(missing[i]);
+            } catch (...) {
+            }
+            doneCount++;
+            if ((doneCount & 3) == 0 || doneCount == total) ui::setArtworkProgress(doneCount, total);
+            SDL_Delay(30);
+        }
+        if (!warmupStop && ui::running()) writeText(warmedPath, "1");
+    } catch (...) {
+    }
+    ui::setArtworkProgress(0, 0);
+    warmupRunning = false;
+    return 0;
 }
 
 void runFirstRunWarmup(bool force) {
@@ -2283,106 +2471,13 @@ void runFirstRunWarmup(bool force) {
     struct stat st {};
     if (!force && stat(warmedPath.c_str(), &st) == 0) return;
     if (warmupRunning.exchange(true)) return;
-    if (warmupThread.joinable()) warmupThread.join();
+    if (warmupThread) {
+        SDL_WaitThread(warmupThread, nullptr);
+        warmupThread = nullptr;
+    }
     warmupStop = false;
-
-    // Run entirely in the background so the user can browse immediately while the slim top bar tracks progress.
-    warmupThread = std::thread([warmedPath] {
-        background(24);
-        try {
-            const auto &wiiu = loadWiiUCatalog();
-            for (const auto &e : wiiu)
-                if (!e.art.empty()) registerWiiUCoverFallback(e.art, e.titleId);
-
-            if (!warmupStop && ui::running() && !catalog.loaded()) {
-                try {
-                    catalog.load(account.hideNonRetail, [] { return !warmupStop && ui::running(); });
-                } catch (...) {
-                }
-            }
-
-            std::unordered_set<std::string> seen;
-            std::vector<std::string> todo;
-            for (const auto &e : wiiu) {
-                const std::string key = !e.art.empty() ? "wiiu-" + e.art : "idbe-" + e.titleId;
-                if (seen.insert(key).second) todo.push_back(key);
-            }
-            if (catalog.loaded()) {
-                for (const auto &d : catalog.primary()) {
-                    if (!d.gameId.empty() && seen.insert(d.gameId).second) todo.push_back(d.gameId);
-                }
-            }
-
-            std::vector<std::string> missing;
-            missing.reserve(todo.size());
-            {
-                std::lock_guard guard(coverCacheLock);
-                ensureCoverIndexLocked();
-                for (const auto &id : todo) {
-                    const bool isIdbe = id.rfind("idbe-", 0) == 0;
-                    const bool isWiiU = id.rfind("wiiu-", 0) == 0;
-                    const std::string f1 = id + (isIdbe ? ".tga" : ".png");
-                    const std::string f2 = id + ".tga";
-                    const bool have = coverIndex.count(coverShard(f1) + "/" + f1) || coverIndex.count(f1) ||
-                                      (isWiiU && (coverIndex.count(coverShard(f2) + "/" + f2) || coverIndex.count(f2)));
-                    if (!have) missing.push_back(id);
-                }
-            }
-
-            // Interleave GameTDB and Nintendo IDBE requests so both CDNs stay busy in parallel.
-            std::vector<std::string> idbeList, tdbList;
-            for (auto &m : missing) {
-                if (m.rfind("idbe-", 0) == 0) idbeList.push_back(std::move(m));
-                else tdbList.push_back(std::move(m));
-            }
-            missing.clear();
-            for (size_t i = 0; i < idbeList.size() || i < tdbList.size(); i++) {
-                if (i < tdbList.size()) missing.push_back(std::move(tdbList[i]));
-                if (i < idbeList.size()) missing.push_back(std::move(idbeList[i]));
-            }
-
-            const int total = (int) todo.size();
-            std::atomic<size_t> nextIdx{0};
-            std::atomic<int> doneCount{total - (int) missing.size()};
-            ui::setArtworkProgress(doneCount.load(), total);
-
-            // Give the visible screen's own cover threads a short head start on launch.
-            for (int t = 0; t < 15 && !warmupStop && ui::running(); t++)
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-            if (!missing.empty() && !warmupStop && ui::running()) {
-                // 4 background workers keep the bulk download steady without starving visible covers.
-                constexpr int WORKERS = 4;
-                std::vector<std::thread> workers;
-                workers.reserve(WORKERS);
-                for (int w = 0; w < WORKERS; w++) {
-                    workers.emplace_back([&] {
-                        background(24);
-                        while (!warmupStop && ui::running()) {
-                            // Yield cleanly while a game download or install is running.
-                            while ((ui::workActive() || downloadsActive()) && !warmupStop && ui::running()) {
-                                std::this_thread::sleep_for(std::chrono::milliseconds(200));
-                            }
-                            if (warmupStop || !ui::running()) break;
-                            const size_t i = nextIdx.fetch_add(1);
-                            if (i >= missing.size()) break;
-                            try {
-                                cachedCover(missing[i]);
-                            } catch (...) {
-                            }
-                            const int cur = doneCount.fetch_add(1) + 1;
-                            if ((cur & 3) == 0 || cur == total) ui::setArtworkProgress(cur, total);
-                        }
-                    });
-                }
-                for (auto &t : workers) t.join();
-            }
-            if (!warmupStop && ui::running()) writeText(warmedPath, "1");
-        } catch (...) {
-        }
-        ui::setArtworkProgress(0, 0);
-        warmupRunning = false;
-    });
+    warmupThread = SDL_CreateThreadWithStackSize(warmupWorker, "warmup", 256 * 1024, nullptr);
+    if (!warmupThread) warmupRunning = false;
 }
 
 void runFirstRunWizard() {
@@ -2432,6 +2527,7 @@ int main() {
 #endif
     net::init();
     console::init();
+    updater::cleanupOld();
     for (auto &folder : {HOME, COVERS, DOWNLOADS}) mkdir(folder.c_str(), 0777);
     loadSettings();
     loadAccount();
@@ -2441,16 +2537,6 @@ int main() {
     ui::setScreenshotSource(cachedScreenshots);
     ui::setScreenshotCountSource(cachedScreenshotCount);
     ui::setShutdownToggle(&shutdownWhenDone, trySaveSettings);
-    {
-        // Trim stale covers at most once a day so startup stays fast as the cache grows.
-        const std::string stampPath = HOME + "/.trimmed";
-        struct stat st {};
-        const time_t nowT = time(nullptr);
-        if (stat(stampPath.c_str(), &st) != 0 || nowT - st.st_mtime > 24 * 3600) {
-            trimCovers();
-            writeText(stampPath, std::to_string((long long) nowT));
-        }
-    }
     if (ui::running() && !firstRunDone && baseFolder.empty()) {
         runFirstRunWizard();
     }
@@ -2458,18 +2544,26 @@ int main() {
         // Minimalist launch screen: preloads catalogs, installed games, and the first page of box art
         // behind a smooth fluid bar (no noisy "1/36" text). Remaining covers load quietly afterwards.
         ui::launchScreen("Preparing library", [&] {
-            ensureScreenshotIndex({});
+            // Trim stale covers at most once a day inside launchScreen so startup never stalls on a black screen.
+            {
+                const std::string stampPath = HOME + "/.trimmed";
+                struct stat st {};
+                const time_t nowT = time(nullptr);
+                if (stat(stampPath.c_str(), &st) != 0 || nowT - st.st_mtime > 24 * 3600) {
+                    trimCovers();
+                    writeText(stampPath, std::to_string((long long) nowT));
+                }
+            }
+            ensureScreenshotIndex([] { return !ui::cancelled(); });
             ui::report("", 4, 100);
             if (baseFolder.empty()) autoPickBase(true); // a lone official Wii VC title is used without asking
-            // No usable base yet? Fetch an official one from Nintendo in the background so the first Wii install is
-            // instant and never has to stop to ask. It's small and runs at low priority behind artwork.
-            if (!haveUsableBase()) startBasePrefetch();
             ui::report("", 12, 100);
             const auto &wiiu = loadWiiUCatalog();
             for (const auto &e : wiiu)
                 if (!e.art.empty()) registerWiiUCoverFallback(e.art, e.titleId);
 
             ui::report("", 24, 100);
+            net::waitConnected(3500, [] { return !ui::cancelled(); });
             try {
                 catalog.load(account.hideNonRetail, [] { return !ui::cancelled(); });
             } catch (...) {
@@ -2477,7 +2571,7 @@ int main() {
 
             ui::report("", 40, 100);
             startInstalledScan();
-            if (installedThread.joinable()) installedThread.join();
+            stopInstalledScan();
 
             std::vector<std::string> top;
             for (const auto &e : wiiu) {
@@ -2507,6 +2601,8 @@ int main() {
             ui::report("", 100, 100);
         });
     }
+    // Start optional background work only after launchScreen completes so nothing competes with startup.
+    if (ui::running() && !haveUsableBase()) startBasePrefetch();
     if (ui::running()) runFirstRunWarmup();
     ui::setFrameHook(downloadsFrame);
     for (int tab = ui::GamesTab; ui::running();) {

@@ -17,6 +17,8 @@ struct AuthError : Error {
 
 void init();
 void cleanup();
+// Waits briefly for the console's async Wi-Fi connection to come up at startup so the first requests don't fail/hang.
+void waitConnected(int maxMs = 4000, const std::function<bool()> &proceed = {});
 
 // Returns an empty string if the file does not exist. Throws Error if there is no connection and Stopped if
 // `proceed` returns false.

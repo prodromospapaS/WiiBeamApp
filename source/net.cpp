@@ -33,8 +33,14 @@
 namespace {
 std::string certificates;
 // Idle connections. Opening an encrypted one is slow on the Wii U, so each is used again.
+// Cap both active and idle handles so background threads can never exhaust CafeOS's socket limit
+// or trigger simultaneous mbedTLS heap spikes.
 std::vector<CURL *> idle;
 std::mutex idleLock;
+std::condition_variable idleCv;
+int activeRequests = 0;
+constexpr int MAX_CONCURRENT_REQUESTS = 4;
+constexpr size_t MAX_IDLE_HANDLES = 4;
 constexpr size_t MAX_REPLY = 8 * 1024 * 1024;
 constexpr uint64_t PARALLEL_MIN_SIZE = 2 * 1024 * 1024; // match NUSspli: parallelize files >= 2 MB
 constexpr size_t CHUNK = 256 * 1024;
@@ -55,7 +61,7 @@ std::mutex socketPoolMutex;
 void initSocketPool() {
     if (socketPoolStarted.exchange(true)) return;
     socketPoolThread = std::thread([] {
-        background(24);
+        background(20);
         try {
             int ret = -1;
             void *pool = MEMAllocFromDefaultHeapEx(SOCKET_POOL_SIZE, 0x40);
@@ -132,6 +138,7 @@ void applyCommon(CURL *c) {
     curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "http,https");
     curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
     curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 128L * 1024L);
+    curl_easy_setopt(c, CURLOPT_MAXCONNECTS, 2L);
     curl_easy_setopt(c, CURLOPT_TCP_NODELAY, 1L);
     curl_easy_setopt(c, CURLOPT_TCP_KEEPALIVE, 1L);
     curl_easy_setopt(c, CURLOPT_SOCKOPTFUNCTION, +tuneSocket);
@@ -139,25 +146,42 @@ void applyCommon(CURL *c) {
     if (curl_easy_setopt(c, CURLOPT_CAINFO_BLOB, &blob) != CURLE_OK) throw Error("Secure connections are not available.");
 }
 
-// A small reply kept in memory (covers, metadata, login). Reuses a pooled connection.
+// A small reply kept in memory (covers, metadata, login). Reuses a pooled connection and caps concurrency.
 struct Request {
-    CURL *c;
+    CURL *c = nullptr;
     std::string reply;
     const std::function<bool()> &proceed;
     explicit Request(const std::function<bool()> &proceed) : proceed(proceed) {
-        std::lock_guard guard(idleLock);
+        std::unique_lock guard(idleLock);
+        while (activeRequests >= MAX_CONCURRENT_REQUESTS) {
+            if (proceed && !proceed()) throw Stopped{};
+            idleCv.wait_for(guard, std::chrono::milliseconds(100));
+        }
+        if (proceed && !proceed()) throw Stopped{};
+        activeRequests++;
         if (idle.empty()) {
+            guard.unlock();
             c = curl_easy_init();
+            if (!c) {
+                guard.lock();
+                activeRequests--;
+                idleCv.notify_one();
+                throw Error("The network could not be started.");
+            }
         } else {
             c = idle.back();
             idle.pop_back();
         }
-        if (!c) throw Error("The network could not be started.");
     }
     ~Request() {
-        curl_easy_reset(c); // forgets the address, keeps the connection
+        if (c) curl_easy_reset(c); // forgets the address, keeps the connection
         std::lock_guard guard(idleLock);
-        idle.push_back(c);
+        activeRequests--;
+        if (c) {
+            if (idle.size() < MAX_IDLE_HANDLES) idle.push_back(c);
+            else curl_easy_cleanup(c);
+        }
+        idleCv.notify_one();
     }
     Request(const Request &) = delete;
 };
@@ -170,7 +194,8 @@ size_t toString(char *p, size_t, size_t n, void *self) {
 }
 
 int keepGoing(void *self, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
-    return static_cast<Request *>(self)->proceed() ? 0 : 1;
+    const auto &fn = static_cast<Request *>(self)->proceed;
+    return (!fn || fn()) ? 0 : 1;
 }
 
 struct SlistFree {
@@ -873,12 +898,31 @@ void init() {
 }
 
 void cleanup() {
-    for (CURL *c : idle) curl_easy_cleanup(c);
-    idle.clear();
+    {
+        std::lock_guard guard(idleLock);
+        for (CURL *c : idle) curl_easy_cleanup(c);
+        idle.clear();
+    }
     curl_global_cleanup();
 #ifdef __WIIU__
     releaseSocketPool();
     nn::ac::Finalize();
+#endif
+}
+
+void waitConnected(int maxMs, const std::function<bool()> &proceed) {
+#ifdef __WIIU__
+    int waited = 0;
+    while (waited < maxMs) {
+        if (proceed && !proceed()) return;
+        bool connected = false;
+        if (nn::ac::IsApplicationConnected(&connected).IsSuccess() && connected) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        waited += 100;
+    }
+#else
+    (void) maxMs;
+    (void) proceed;
 #endif
 }
 

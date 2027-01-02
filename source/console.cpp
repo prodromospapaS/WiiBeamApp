@@ -1,4 +1,5 @@
 #include "console.h"
+#include "pool.h"
 #include "ui.h"
 #include <algorithm>
 #include <atomic>
@@ -355,6 +356,7 @@ void install(const std::string &folderOnSd, bool usb, const std::string &name) {
     job->name = name;
     job->usb = usb;
     std::thread([job] {
+        background(20);
         std::exception_ptr error;
         try {
             runInstall(*job);

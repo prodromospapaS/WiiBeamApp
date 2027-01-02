@@ -243,10 +243,68 @@ SDL_cond *coverExited;
 bool coversAbandoned = false; // a thread was still busy when the app quit
 std::atomic<bool> coverStop{false};
 std::atomic<bool> coverPaused{false};
+std::atomic<bool> coverQueueBusy{false};
 std::function<std::string(const std::string &)> coverSource;
 std::function<void(const ui::Game &, const std::function<bool()> &, const std::function<void(const std::string &)> &)>
     screenshotSource;
 std::function<int(const ui::Game &)> screenshotCountSource;
+
+// Single reusable screenshot worker (256 KB stack, low priority) so opening/closing game pages never
+// leaks detached std::threads or competes with the UI thread on CafeOS's cooperative scheduler.
+SDL_mutex *shotLock = nullptr;
+SDL_cond *shotSignal = nullptr;
+SDL_cond *shotExited = nullptr;
+SDL_Thread *shotThread = nullptr;
+std::atomic<bool> shotStop{false};
+std::atomic<bool> shotDone{true};
+std::atomic<uint32_t> shotGen{0};
+bool shotHasRequest = false;
+uint32_t shotReqGen = 0;
+ui::Game shotReqGame;
+std::vector<std::pair<uint32_t, SDL_Surface *>> shotPending;
+
+SDL_Surface *decodeCoverSurface(const std::string &data);
+
+int loadScreenshots(void *) {
+    background(22);
+    SDL_LockMutex(shotLock);
+    while (!shotStop) {
+        if (!shotHasRequest) {
+            SDL_CondWait(shotSignal, shotLock);
+            continue;
+        }
+        const uint32_t gen = shotReqGen;
+        ui::Game gameCopy = shotReqGame;
+        shotHasRequest = false;
+        SDL_UnlockMutex(shotLock);
+
+        SDL_LockMutex(coverLock);
+        auto src = screenshotSource;
+        SDL_UnlockMutex(coverLock);
+
+        if (src && !shotStop && alive && shotGen.load() == gen) {
+            auto proceed = [&]() { return !shotStop && alive && shotGen.load() == gen; };
+            auto onPhoto = [&](const std::string &blob) {
+                if (!proceed()) return;
+                SDL_Surface *sf = decodeCoverSurface(blob);
+                if (!sf) return;
+                SDL_LockMutex(shotLock);
+                if (shotGen.load() == gen && !shotStop) shotPending.push_back({gen, sf});
+                else SDL_FreeSurface(sf);
+                SDL_UnlockMutex(shotLock);
+            };
+            try {
+                src(gameCopy, proceed, onPhoto);
+            } catch (...) {
+            }
+        }
+        SDL_LockMutex(shotLock);
+    }
+    shotDone = true;
+    SDL_CondBroadcast(shotExited);
+    SDL_UnlockMutex(shotLock);
+    return 0;
+}
 
 SDL_Surface *decodeCoverSurface(const std::string &data) {
     if (data.size() < 18) return nullptr;
@@ -272,6 +330,7 @@ int loadCovers(void *slot) {
         }
         std::string id = coverQueue.front();
         coverQueue.pop_front();
+        coverQueueBusy = !coverQueue.empty();
         auto source = coverSource;
         SDL_UnlockMutex(coverLock);
         SDL_Surface *surface = nullptr;
@@ -284,11 +343,13 @@ int loadCovers(void *slot) {
         }
         SDL_LockMutex(coverLock);
         if (failed) {
-            covers.erase(id);
+            if (auto it = covers.find(id); it != covers.end() && !it->second.texture && !it->second.surface) covers.erase(it);
             if (!coverStop) SDL_CondWaitTimeout(coverSignal, coverLock, 2000);
         } else {
-            covers[id].surface = surface;
-            covers[id].state = surface ? Cover::Loaded : Cover::Missing;
+            auto &c = covers[id];
+            if (c.surface) SDL_FreeSurface(c.surface);
+            c.surface = surface;
+            c.state = surface ? Cover::Loaded : Cover::Missing;
         }
     }
     coverDone[index] = true;
@@ -312,6 +373,7 @@ void drawCover(const std::string &id, const std::string &title, SDL_Rect r, int 
     if (it == covers.end()) {
         it = covers.emplace(id, Cover{}).first;
         coverQueue.push_front(id); // what is on screen now matters most
+        coverQueueBusy = true;
         // Drop old off-screen requests when scrolling fast so background threads stay responsive.
         while (coverQueue.size() > COVER_QUEUE_MAX) {
             std::string dropped = coverQueue.back();
@@ -381,12 +443,14 @@ void trimCaches() {
             ++it;
         }
     }
+    std::vector<SDL_Texture *> deadTextures;
+    std::vector<SDL_Surface *> deadSurfaces;
     SDL_LockMutex(coverLock);
     if (covers.size() > 96) {
         for (auto it = covers.begin(); it != covers.end();) {
             if (it->second.state == Cover::Loaded && frame - it->second.used > 120) {
-                if (it->second.texture) SDL_DestroyTexture(it->second.texture);
-                if (it->second.surface) SDL_FreeSurface(it->second.surface);
+                if (it->second.texture) deadTextures.push_back(it->second.texture);
+                if (it->second.surface) deadSurfaces.push_back(it->second.surface);
                 it = covers.erase(it);
             } else {
                 ++it;
@@ -394,6 +458,8 @@ void trimCaches() {
         }
     }
     SDL_UnlockMutex(coverLock);
+    for (SDL_Texture *t : deadTextures) SDL_DestroyTexture(t);
+    for (SDL_Surface *s : deadSurfaces) SDL_FreeSurface(s);
 }
 
 // -- Screen: one frame with items that can be focused, tapped and scrolled -------
@@ -858,6 +924,12 @@ void init() {
         coverDone[i] = false;
         coverThreads[i] = SDL_CreateThreadWithStackSize(loadCovers, "covers", 256 * 1024, (void *) (intptr_t) i);
     }
+    shotLock = SDL_CreateMutex();
+    shotSignal = SDL_CreateCond();
+    shotExited = SDL_CreateCond();
+    shotStop = false;
+    shotDone = false;
+    shotThread = SDL_CreateThreadWithStackSize(loadScreenshots, "screens", 256 * 1024, nullptr);
 }
 
 // Asks the cover threads to stop and waits at most `limitMs` for them. A thread still busy after that (for example
@@ -894,7 +966,29 @@ bool stopCovers(Uint32 limitMs) {
 }
 
 bool shutdown() {
-    const bool clean = stopCovers(1000);
+    bool clean = stopCovers(1000);
+    if (shotThread) {
+        SDL_LockMutex(shotLock);
+        shotStop = true;
+        shotGen.fetch_add(1);
+        SDL_CondBroadcast(shotSignal);
+        const Uint32 until = SDL_GetTicks() + 500;
+        while (!shotDone) {
+            const Uint32 now = SDL_GetTicks();
+            if (now >= until) break;
+            SDL_CondWaitTimeout(shotExited, shotLock, until - now);
+        }
+        for (auto &p : shotPending) SDL_FreeSurface(p.second);
+        shotPending.clear();
+        SDL_UnlockMutex(shotLock);
+        if (shotDone) {
+            SDL_WaitThread(shotThread, nullptr);
+        } else {
+            SDL_DetachThread(shotThread);
+            clean = false;
+        }
+        shotThread = nullptr;
+    }
     for (auto &l : labels)
         if (l.second.texture) SDL_DestroyTexture(l.second.texture);
     SDL_LockMutex(coverLock); // a detached cover thread may still write here
@@ -1294,11 +1388,6 @@ Result library(const std::vector<Game> &games, LibraryState &state, Tab tab, con
             genre = s.pressed(X);
             region = s.pressed(MINUS);
             clear = s.pressed(B) && !filter.empty();
-            for (int step : {s.pressed(ZL) ? -2 * columns : 0, s.pressed(ZR) ? 2 * columns : 0})
-                if (step && !shown.empty()) {
-                    s.focus = std::clamp(s.focus + step, 0, (int) shown.size() - 1);
-                    s.reveal();
-                }
             if (s.focus >= 0 && s.focus < (int) shown.size()) state.focusKey = games[shown[s.focus]].key;
             s.end();
             if (out.index >= 0 || out.tab != NoTab) return out;
@@ -1467,56 +1556,44 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
 
     double synScroll = 0;
 
-    // On-demand gameplay screenshots fetched in the background so opening a game page is instant.
-    struct ShotState {
-        std::atomic<bool> stop{false};
-        SDL_mutex *lock = SDL_CreateMutex();
-        std::vector<SDL_Surface *> pending;
-        ~ShotState() {
-            for (SDL_Surface *sf : pending) SDL_FreeSurface(sf);
-            if (lock) SDL_DestroyMutex(lock);
-        }
-    };
+    // On-demand gameplay screenshots fetched on the single reusable screenshot worker thread.
     struct Slide {
         SDL_Texture *tex = nullptr;
         int w = 0, h = 0;
     };
     std::vector<Slide> slides;
+    const uint32_t myShotGen = shotGen.fetch_add(1) + 1;
     struct SlideGuard {
         std::vector<Slide> &slides;
-        std::shared_ptr<ShotState> st;
         ~SlideGuard() {
-            st->stop = true;
+            shotGen.fetch_add(1); // immediately cancels any in-flight screenshot fetch for this page
+            if (shotLock) {
+                SDL_LockMutex(shotLock);
+                for (auto &p : shotPending) SDL_FreeSurface(p.second);
+                shotPending.clear();
+                SDL_UnlockMutex(shotLock);
+            }
             for (auto &sl : slides)
                 if (sl.tex) SDL_DestroyTexture(sl.tex);
         }
     };
-    auto shotState = std::make_shared<ShotState>();
-    SlideGuard slideGuard{slides, shotState};
+    SlideGuard slideGuard{slides};
     int expectedPhotos = 0;
     {
         SDL_LockMutex(coverLock);
-        auto src = screenshotSource;
         auto countSrc = screenshotCountSource;
+        const bool hasSrc = (bool) screenshotSource;
         SDL_UnlockMutex(coverLock);
         if (countSrc) expectedPhotos = std::max(0, countSrc(game));
-        if (src) {
-            Game gameCopy = game;
-            std::thread([shotState, gameCopy, src]() {
-                auto proceed = [&]() { return !shotState->stop.load() && alive; };
-                auto onPhoto = [&](const std::string &blob) {
-                    if (!proceed()) return;
-                    SDL_Surface *sf = decodeCoverSurface(blob);
-                    if (!sf) return;
-                    SDL_LockMutex(shotState->lock);
-                    shotState->pending.push_back(sf);
-                    SDL_UnlockMutex(shotState->lock);
-                };
-                try {
-                    src(gameCopy, proceed, onPhoto);
-                } catch (...) {
-                }
-            }).detach();
+        if (hasSrc && shotLock) {
+            SDL_LockMutex(shotLock);
+            for (auto &p : shotPending) SDL_FreeSurface(p.second);
+            shotPending.clear();
+            shotReqGen = myShotGen;
+            shotReqGame = game;
+            shotHasRequest = true;
+            SDL_CondSignal(shotSignal);
+            SDL_UnlockMutex(shotLock);
         }
     }
     int curSlide = 0, prevSlide = -1;
@@ -1574,16 +1651,18 @@ GamePageResult gamePage(const Game &game, const std::vector<std::string> &modes,
 
     while (s.begin()) {
         // Upload any newly decoded screenshot surfaces to GPU textures on the main thread.
-        {
-            std::vector<SDL_Surface *> ready;
-            SDL_LockMutex(shotState->lock);
-            ready.swap(shotState->pending);
-            SDL_UnlockMutex(shotState->lock);
-            for (SDL_Surface *sf : ready) {
-                SDL_Texture *tx = SDL_CreateTextureFromSurface(renderer, sf);
-                if (tx) {
-                    slides.push_back({tx, sf->w, sf->h});
-                    if (slides.size() == 1) slideChangeAt = lastAutoAt = SDL_GetTicks();
+        if (shotLock) {
+            std::vector<std::pair<uint32_t, SDL_Surface *>> ready;
+            SDL_LockMutex(shotLock);
+            ready.swap(shotPending);
+            SDL_UnlockMutex(shotLock);
+            for (auto &[gen, sf] : ready) {
+                if (gen == myShotGen) {
+                    SDL_Texture *tx = SDL_CreateTextureFromSurface(renderer, sf);
+                    if (tx) {
+                        slides.push_back({tx, sf->w, sf->h});
+                        if (slides.size() == 1) slideChangeAt = lastAutoAt = SDL_GetTicks();
+                    }
                 }
                 SDL_FreeSurface(sf);
             }
@@ -2004,6 +2083,7 @@ void setArtworkProgress(int done, int total) {
     artworkTotalCount = total;
 }
 bool workActive() { return workIsActive.load(); }
+bool coversBusy() { return coverQueueBusy.load(); }
 
 void splash(const std::string &status) {
     if (!renderer) return;
@@ -2028,6 +2108,7 @@ void splashRun(const std::string &status, const std::function<void()> &action) {
     } task{&action};
     SDL_Thread *t = SDL_CreateThreadWithStackSize(
         [](void *ptr) -> int {
+            background(20);
             auto *st = static_cast<SplashTask *>(ptr);
             try {
                 (*st->fn)();

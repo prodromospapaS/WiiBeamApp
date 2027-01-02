@@ -3,6 +3,8 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -42,13 +44,21 @@ public:
     explicit Catalog(std::string home) : home(std::move(home)) {}
     // Loads the catalog: from the SD cache when it is fresh, otherwise from Archive.org. Throws Error / Stopped.
     void load(bool hideNonRetail, const std::function<bool()> &proceed, bool forceRefresh = false);
-    bool loaded() const { return !groups.empty(); }
-    const std::vector<Disc> &primary() const { return primaryList; }
-    const Disc *get(const std::string &key) const;
+    bool loaded() const {
+        std::lock_guard guard(lock);
+        return !groups.empty();
+    }
+    std::vector<Disc> primary() const {
+        std::lock_guard guard(lock);
+        return primaryList;
+    }
+    std::optional<Disc> find(const std::string &key) const;
     std::vector<Disc> variants(const std::string &key) const; // the group the key belongs to, recommended first
 
 private:
     std::string home;
+    mutable std::mutex lock;
+    std::mutex loadLock;
     std::vector<Disc> primaryList;
     std::vector<std::vector<Disc>> groups;
     std::map<std::string, int> keyGroup; // disc key -> index into groups
