@@ -4,7 +4,7 @@ BUILD     := build
 DEVKITPRO ?= /opt/devkitpro
 include $(DEVKITPRO)/wut/share/wut_rules
 
-ROOTS := $(DEVKITPRO)/wut $(DEVKITPRO)/wut/usr $(DEVKITPRO)/portlibs/wiiu $(DEVKITPRO)/portlibs/ppc
+ROOTS := $(DEVKITPRO)/wut $(DEVKITPRO)/wut/usr $(DEVKITPRO)/wums $(DEVKITPRO)/portlibs/wiiu $(DEVKITPRO)/portlibs/ppc
 OBJ   := $(patsubst source/%.cpp,$(BUILD)/%.o,$(wildcard source/*.cpp))
 CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers -ffunction-sections $(MACHDEP) \
             -D__WIIU__ -D__WUT__ $(ROOTS:%=-I%/include) -I$(DEVKITPRO)/portlibs/wiiu/include/SDL2
